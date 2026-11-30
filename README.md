@@ -14,6 +14,7 @@ ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to O
 - **Automatic capture:** open or refresh a conversation on a supported site and it's saved. No buttons, no copy and paste.
 - **One archive for every assistant:** filter by platform, file conversations into nested folders, add tags, select several and act on them at once.
 - **Full-text search** across titles and every message, with matches highlighted, in the archive or straight from the popup.
+- **ChatGPT steps:** the searches ChatGPT runs and the prompts it sends to the image generator are kept as short italic lines between the messages.
 - **Obsidian sync:** each conversation becomes a Markdown note with YAML frontmatter, written into a folder of your vault. Re-syncing updates notes that changed.
 - **Images:** pictures generated in ChatGPT and Gemini, and the ones you uploaded, are stored with the conversation and written next to the note.
 - **Export all:** every conversation as Markdown, with its images, in one `.zip`. Single conversations export as `.md`.
@@ -27,7 +28,7 @@ ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to O
 
 ### Obsidian
 
-Pick your vault folder once from the popup. Conversations land in `AI Conversations/<Platform>/`, one note each:
+Click **Connect Obsidian** at the bottom of the popup and pick a folder in your vault. Conversations land in `AI Conversations/<Platform>/`, one note each:
 
 ```markdown
 ---
@@ -49,16 +50,25 @@ Help me design a Postgres schema for a multi-tenant billing system with usage me
 Start with four tables: tenants, plans, subscriptions and usage_events. ...
 ```
 
-The file is named `2026-11-24 Database schema for a billing system (8f3a21c4).md`. Images go to `AI Conversations/_attachments/<conversation>/` and are embedded in the note.
+The file is named `2026-11-24 Database schema for a billing system (8f3a21c4).md`. Images go to `AI Conversations/_attachments/<conversation>/` and are embedded in the note, and ChatGPT steps appear as italic lines.
+
+When new conversations haven't been written to the vault yet, the popup says how many and shows a **Sync** button.
+
+### The popup
+
+<p><img src="docs/popup.png" width="400" alt="The popup: a search box, a bar with conversations per site, the 5 latest conversations, and links to Obsidian, prompts and Report a problem"></p>
+
+Search all your conversations as you type and press Enter to open the result in the archive. The bar shows how many conversations you have per site; click a site to open the archive filtered to it.
 
 ### Prompt library
 
-| | |
-|---|---|
-| ![Prompt library](docs/prompts.png) | ![Popup](docs/popup.png) |
-| Prompts with `{{variables}}`, searchable, with a use count. Import and export as JSON. | The popup: search, how many conversations you have per site and the latest ones. |
+![Prompt library](docs/prompts.png)
 
-<p><img src="docs/archive-dark.png" alt="The archive in dark theme"></p>
+Prompts with `{{variables}}`, searchable, with a use count. Import and export as JSON.
+
+### Dark theme
+
+![The archive in dark theme](docs/archive-dark.png)
 
 ## Install
 
@@ -84,13 +94,13 @@ Built and tested on Chrome. Other Chromium browsers should work but are untested
 
 Anamne reads the JSON the chat sites already download, not the rendered page, so a redesign of a site's layout doesn't break it.
 
-1. `inject.js` runs in the page's own context and wraps `fetch` and `XMLHttpRequest`. It copies the response bodies of conversation endpoints and never changes the originals.
+1. `inject.js` runs in the page's own context and wraps `fetch` and `XMLHttpRequest`. It copies the response bodies of conversation endpoints and never changes the originals. Gemini doesn't resend a conversation after a reply, so `inject.js` asks for it again once the reply ends.
 2. `platforms.js` decides which endpoints are conversations, one entry per site.
-3. `bridge.js` forwards those payloads to the service worker.
+3. `bridge.js` forwards those payloads to the service worker. Claude now loads conversations in a binary format, so on claude.ai `bridge.js` requests the same conversation as JSON (`claude-rest.js` builds the URL), when you open it and after each reply.
 4. `background.js` turns them into one common shape with `parsers.js` and stores them in IndexedDB through `db.js`.
 5. `popup.js`, `archive.js` and `prompts.js` are the extension pages. `obsidian.js` writes to your vault from those pages, because the File System Access API needs a window and a click.
 
-When a site changes its API, capture for that site stops and the service worker's console (`chrome://extensions` → Anamne → service worker) shows what couldn't be parsed.
+When a site changes its API, capture for that site stops and the service worker's console (`chrome://extensions` → Anamne → service worker) shows `[Anamne]` warnings with the shape of the response it couldn't parse, never its content.
 
 ## Privacy
 
@@ -110,7 +120,7 @@ Everything else it reads is traffic the chat site's own page already made. The C
 
 ## Limitations
 
-- A conversation is saved when you open or refresh it. Replies you're receiving right now are added the next time the conversation loads.
+- A conversation is saved when you open or refresh it. On Claude and Gemini new replies are saved a few seconds after they finish; on ChatGPT, Perplexity, Grok and DeepSeek they're added the next time the conversation loads.
 - The archive lives in one browser profile. Clearing site data for the extension or uninstalling it deletes the archive, so sync to Obsidian or use **Export all** if you want a copy.
 - Each site's API is undocumented and changes without notice. When one changes, capture for that site stops until the parser is updated.
 
@@ -122,7 +132,7 @@ Tests are plain Node scripts (Node 18 or later, no dependencies):
 for t in test/*.test.mjs; do node "$t" || exit 1; done
 ```
 
-They cover the parsers (with recorded, anonymized payloads from each site), the endpoint rules, image extraction, the Markdown renderer, archive search, prompt templating and the zip writer.
+They cover the parsers (with recorded, anonymized payloads from each site), ChatGPT's UI markup, the endpoint rules, image extraction, the Markdown renderer, archive search, prompt templating and the zip writer.
 
 `tools/package.sh` writes `dist/anamne-v<version>.zip` with only the runtime files, ready for the Chrome Web Store.
 
