@@ -79,16 +79,16 @@ ok("Claude side requests under a conversation are not conversations", () => {
 });
 
 ok("Claude active fetch: conversation id from the page path", () => {
-  const id = "c49b9c8e-061d-4bf6-b12c-992c88121077";
+  const id = "5f5f5f5f-6a6a-4b7b-8c8c-9d9d9d9d9d9d";
   assert.equal(claudeChatId(`/chat/${id}`), id);
   assert.equal(claudeChatId(`/chat/${id}/`), id);
   assert.equal(claudeChatId("/new"), null);
-  assert.equal(claudeChatId("/project/019b2226-e4f2-7079-b067-971748ed7472"), null);
+  assert.equal(claudeChatId("/project/01900000-aaaa-7bbb-8ccc-dddddddddddd"), null);
   assert.equal(claudeChatId("/chat/not-a-uuid"), null);
 });
 
 ok("Claude active fetch: organization from the lastActiveOrg cookie", () => {
-  assert.equal(claudeOrgFromCookie("a=1; lastActiveOrg=056f177a-c9b2-4eeb-b042-bc4687b6d98b; b=2"), "056f177a-c9b2-4eeb-b042-bc4687b6d98b");
+  assert.equal(claudeOrgFromCookie("a=1; lastActiveOrg=0a0a0a0a-1b1b-4c2c-8d3d-4e4e4e4e4e4e; b=2"), "0a0a0a0a-1b1b-4c2c-8d3d-4e4e4e4e4e4e");
   assert.equal(claudeOrgFromCookie("a=1; b=2"), null);
   assert.equal(claudeOrgFromCookie("lastActiveOrg=../evil"), null);
 });

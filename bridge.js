@@ -13,8 +13,9 @@
     if (e.source !== window) return;
     const d = e.data;
     if (!d || d.source !== "CAM_CAPTURE" || !d.payload) return;
+    // "seen" entries (every request the page made) only drive the Claude fetcher.
+    if (d.payload.type === "seen") { if (claude) claude.onSeen(d.payload.url || ""); return; }
     forward(d.payload);
-    if (claude && d.payload.type === "seen") claude.onSeen(d.payload.url || "");
   });
 
   // Claude (Nov 2026) loads conversations over a protobuf RPC Anamne can't read,
@@ -35,7 +36,6 @@
       const url = P.claudeConversationUrl(o, id);
       try {
         const r = await fetch(url, { credentials: "include" });
-        forward({ type: "seen", url, ctype: (r.headers.get("content-type") || "") + " (requested by Anamne)", matched: true, kind: "conversation-json", platform: "claude" });
         if (r.ok) forward({ type: "capture", platform: "claude", kind: "json", url, body: await r.text() });
       } catch (err) {
         forward({ type: "error", url, message: String((err && err.message) || err) });

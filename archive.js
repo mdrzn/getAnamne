@@ -17,6 +17,35 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+const svg = (d, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON = {
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
+  all: svg('<path d="M4 6h16M4 12h16M4 18h10"/>'),
+  inbox: svg('<path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/>'),
+  folder: svg('<path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v8a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  pencil: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>'),
+  x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
+  trash: svg('<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9l1-12.5"/>'),
+  download: svg('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>'),
+  sync: svg('<path d="M12 2.5l7.5 4.5v9L12 21.5 4.5 16V7z"/>'),
+  image: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 16l-5-5-8.5 8.5"/>'),
+  msg: svg('<path d="M5 5h14v10H9l-4 4z"/>'),
+  ext: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/>'),
+  tag: svg('<path d="M3.5 12V4.5H11l9 9-7.5 7.5z"/><circle cx="7.5" cy="8.5" r="1.2"/>'),
+  step: svg('<circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/>'),
+  moon: svg('<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'),
+  sun: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+};
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+// "27 Nov", or "27 Nov 2025" outside the current year.
+function shortDate(ms) {
+  const d = new Date(ms);
+  const o = { day: "numeric", month: "short" };
+  if (d.getFullYear() !== new Date().getFullYear()) o.year = "numeric";
+  return d.toLocaleDateString(undefined, o);
+}
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])
@@ -29,6 +58,14 @@ async function load() {
     AnamneDB.getAllFolders(),
   ]);
   renderAll();
+}
+
+// The popup opens the archive with ?q=, ?platform= or ?id= already chosen.
+function applyUrlParams() {
+  const p = new URLSearchParams(location.search);
+  if (p.get("q")) { state.query = p.get("q"); $("search").value = state.query; }
+  if (p.get("platform")) state.platform = p.get("platform");
+  if (p.get("id")) state.selectedId = p.get("id");
 }
 
 function currentFolderIds() {
@@ -53,52 +90,44 @@ function renderAll() {
   renderSidebar();
   renderList();
   renderReader();
-  $("count").textContent =
-    `${state.convs.length} conversation${state.convs.length === 1 ? "" : "s"}`;
 }
 
 // ---------- sidebar ----------
 function renderSidebar() {
-  // Views
+  // "Unfiled" only means something once there are folders.
   const unfiled = state.convs.filter((c) => c.folderId == null).length;
   $("views").innerHTML =
-    navRow("all", "🗂️ All conversations", state.convs.length, state.folderSel === "all") +
-    navRow("unfiled", "📥 Unfiled", unfiled, state.folderSel === "unfiled");
+    navRow("all", ICON.all, "All conversations", state.convs.length, state.folderSel === "all") +
+    (state.folders.length ? navRow("unfiled", ICON.inbox, "Unfiled", unfiled, state.folderSel === "unfiled") : "");
 
-  // Platforms
-  const counts = { chatgpt: 0, claude: 0 };
+  // Sites with at least one conversation; clicking the active one clears the filter.
+  const counts = {};
   state.convs.forEach((c) => (counts[c.platform] = (counts[c.platform] || 0) + 1));
-  // ChatGPT and Claude always show; other platforms appear once something is captured.
-  $("platforms").innerHTML =
-    plat("all", "All platforms", state.convs.length) +
-    Object.keys(counts).map((k) => plat(k, CAMParsers.assistantName(k), counts[k])).join("");
+  $("platforms").innerHTML = Object.keys(counts)
+    .sort((a, b) => counts[b] - counts[a])
+    .map((k) => plat(k, CAMParsers.assistantName(k), counts[k]))
+    .join("");
 
-  // Folder tree
   const tree = ArchiveLogic.buildFolderTree(state.folders);
   $("folders").innerHTML = tree.length
     ? folderTreeHtml(tree, 0)
-    : `<div style="color:var(--muted);font-size:12px;padding:4px 8px">No folders yet.</div>`;
+    : `<div class="sidehint">Group conversations by project. Drag a conversation onto a folder to file it.</div>`;
 
-  // Tags
   const tags = ArchiveLogic.allTags(state.convs);
-  $("tags").innerHTML = tags.length
-    ? tags
-        .map(
-          (t) =>
-            `<span class="tagchip${state.tag === t.tag ? " active" : ""}" data-tag="${esc(t.tag)}">#${esc(t.tag)} <span style="opacity:.6">${t.count}</span></span>`
-        )
-        .join("")
-    : `<div style="color:var(--muted);font-size:12px;padding:4px 8px">No tags yet.</div>`;
+  $("tagsec").hidden = !tags.length;
+  $("tags").innerHTML = tags
+    .map((t) => `<span class="tagchip${state.tag === t.tag ? " active" : ""}" data-tag="${esc(t.tag)}">#${esc(t.tag)} <span class="n">${t.count}</span></span>`)
+    .join("");
 
   wireSidebar();
 }
-function navRow(key, label, count, active) {
+function navRow(key, icon, label, count, active) {
   return `<div class="navrow${active ? " active" : ""}" data-view="${key}" data-drop="${key === "unfiled" ? "unfiled" : ""}">
-    <span>${label}</span><span class="c">${count || ""}</span></div>`;
+    ${icon}<span>${label}</span><span class="c">${count || ""}</span></div>`;
 }
 function plat(key, label, count) {
-  return `<div class="navrow${state.platform === key ? " active" : ""}" data-plat="${key}">
-    <span>${label}</span><span class="c">${count || ""}</span></div>`;
+  return `<div class="navrow${state.platform === key ? " active" : ""}" data-plat="${esc(key)}" title="${state.platform === key ? "Show all sites" : "Show only " + esc(label)}">
+    <span class="dot ${esc(key)}"></span><span>${esc(label)}</span><span class="c">${count || ""}</span></div>`;
 }
 function folderTreeHtml(nodes, depth) {
   return nodes
@@ -106,11 +135,11 @@ function folderTreeHtml(nodes, depth) {
       const count = state.convs.filter((c) => c.folderId === n.id).length;
       return (
         `<div class="frow${state.folderSel === n.id ? " active" : ""}" data-folder="${esc(n.id)}" style="padding-left:${8 + depth * 14}px">
-          <span class="fname">📁 ${esc(n.name)}</span>
+          ${ICON.folder}<span class="fname">${esc(n.name)}</span>
           <span class="c">${count || ""}</span>
           <span class="acts">
-            <button class="tiny" data-act="rename" data-id="${esc(n.id)}" title="Rename">✎</button>
-            <button class="tiny" data-act="del" data-id="${esc(n.id)}" title="Delete">×</button>
+            <button class="tiny" data-act="rename" data-id="${esc(n.id)}" title="Rename folder">${ICON.pencil}</button>
+            <button class="tiny danger" data-act="del" data-id="${esc(n.id)}" title="Delete folder">${ICON.x}</button>
           </span>
         </div>` + folderTreeHtml(n.children, depth + 1)
       );
@@ -128,7 +157,7 @@ function wireSidebar() {
   });
   $("platforms").querySelectorAll("[data-plat]").forEach((el) => {
     el.onclick = () => {
-      state.platform = el.dataset.plat;
+      state.platform = state.platform === el.dataset.plat ? "all" : el.dataset.plat;
       renderAll();
     };
   });
@@ -186,35 +215,33 @@ function renderList() {
   // prune checked ids no longer in the filtered set isn't needed; keep selection
   if (!list.length) {
     if (!state.convs.length) {
-      $("list").innerHTML = `<div class="empty"><div style="font-size:34px;margin-bottom:10px">🗂️</div>
-        <b style="font-size:16px">Your archive is empty — for now.</b><br><br>
-        Open or refresh any conversation on ChatGPT, Claude, Gemini, Perplexity, Grok or DeepSeek
-        and Anamne captures it here automatically.<br><br>
-        Then come back to search, organize into folders &amp; tags, and sync to Obsidian.</div>`;
+      $("list").innerHTML = `<div class="empty"><b>Nothing saved yet</b>
+        Open a conversation on ChatGPT, Claude, Gemini, Perplexity, Grok or DeepSeek and it appears here.</div>`;
     } else {
-      $("list").innerHTML = `<div class="empty">No conversations match.<br><br>Try clearing the search or filters.</div>`;
+      $("list").innerHTML = `<div class="empty"><b>No matches</b>Try another search, or clear the site, folder or tag filter.</div>`;
     }
     renderBulkBar();
     return;
   }
   const listIds = list.map((c) => c.id);
+  $("list").classList.toggle("selecting", state.checked.size > 0);
   $("list").innerHTML =
     bulkBarHtml(listIds) +
     list
       .map((c) => {
         const fn = folderName(c.folderId);
-        const tags = (c.tags || []).map((t) => `<span class="pill">#${esc(t)}</span>`).join(" ");
+        const tags = (c.tags || []).map((t) => `<span>#${esc(t)}</span>`).join("");
+        const n = (c.messages || []).filter((m) => CAMParsers.messageStep(m) == null).length;
         const checked = state.checked.has(c.id);
         return `<div class="card${state.selectedId === c.id ? " sel" : ""}${checked ? " checked" : ""}" data-id="${esc(c.id)}" draggable="true">
-        <label class="ck"><input type="checkbox" data-ck="${esc(c.id)}"${checked ? " checked" : ""} /></label>
+        <label class="ck" title="Select"><input type="checkbox" data-ck="${esc(c.id)}"${checked ? " checked" : ""} /></label>
         <div class="cbody">
-          <div class="t">${highlight(c.title, state.query)} <span class="pill ${esc(c.platform)}">${esc(c.platform)}</span></div>
-          <div class="sn">${highlight(ArchiveLogic.snippet(cleanedView(c), state.query, 140), state.query)}</div>
+          <div class="t"><span class="dot ${esc(c.platform)}" title="${esc(CAMParsers.assistantName(c.platform))}"></span><span class="tt">${highlight(c.title, state.query)}</span><span class="when">${shortDate(c.capturedAt)}</span></div>
+          <div class="sn">${highlight(ArchiveLogic.snippet(cleanedView(c), state.query, 180).replace(/\*\*|__|`/g, ""), state.query)}</div>
           <div class="meta">
-            <span>${(c.messages || []).length} msgs</span>
-            ${c.images && c.images.length ? `<span title="${c.images.length} image${c.images.length === 1 ? "" : "s"}">🖼 ${c.images.length}</span>` : ""}
-            <span>${new Date(c.capturedAt).toLocaleDateString()}</span>
-            ${fn ? `<span>📁 ${esc(fn)}</span>` : ""}
+            <span>${plural(n, "message")}</span>
+            ${c.images && c.images.length ? `<span>${plural(c.images.length, "image")}</span>` : ""}
+            ${fn ? `<span>${ICON.folder}${esc(fn)}</span>` : ""}
             ${tags}
           </div>
         </div>
@@ -242,20 +269,18 @@ function renderList() {
 function bulkBarHtml(listIds) {
   const n = state.checked.size;
   if (!n) {
-    return `<div class="bulkbar"><label class="ck"><input type="checkbox" id="ckAll" /></label>
-      <span class="bk">Select</span></div>`;
+    return `<div class="bulkbar"><label class="ck"><input type="checkbox" id="ckAll" /> ${plural(listIds.length, "conversation")}</label></div>`;
   }
-  const folderOpts = `<option value="__none">Move to folder…</option><option value="">— Unfiled —</option>` +
+  const folderOpts = `<option value="__none">Move to…</option><option value="">No folder</option>` +
     state.folders.map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("");
   return `<div class="bulkbar on">
-    <label class="ck"><input type="checkbox" id="ckAll" checked /></label>
-    <span class="bk"><b>${n}</b> selected</span>
+    <label class="ck"><input type="checkbox" id="ckAll" checked /> <span><b>${n}</b> selected</span></label>
     <span class="bsp"></span>
-    <button class="tiny" id="bSync">Sync</button>
-    <select id="bMove">${folderOpts}</select>
-    <button class="tiny" id="bTag">Tag…</button>
-    <button class="tiny" id="bDel">Delete</button>
-    <button class="tiny" id="bClear">✕</button>
+    <button class="tiny" id="bSync" title="Sync to Obsidian">${ICON.sync}Sync</button>
+    ${state.folders.length ? `<select id="bMove">${folderOpts}</select>` : ""}
+    <button class="tiny" id="bTag">${ICON.tag}Tag</button>
+    <button class="tiny danger" id="bDel">${ICON.trash}Delete</button>
+    <button class="tiny" id="bClear" title="Clear selection">${ICON.x}</button>
   </div>`;
 }
 function renderBulkBar() {
@@ -328,35 +353,34 @@ function renderReader() {
     return;
   }
   const url = CAMParsers.sourceUrl(c);
+  const name = CAMParsers.assistantName(c.platform);
+  const n = (c.messages || []).filter((m) => CAMParsers.messageStep(m) == null).length;
   const folderOptions =
-    `<option value="">— Unfiled —</option>` +
+    `<option value="">No folder</option>` +
     state.folders
       .map((f) => `<option value="${esc(f.id)}"${c.folderId === f.id ? " selected" : ""}>${esc(f.name)}</option>`)
       .join("");
   const tagChips = (c.tags || [])
-    .map((t) => `<span class="tagchip" data-rmtag="${esc(t)}">#${esc(t)} ×</span>`)
+    .map((t) => `<span class="tagchip" data-rmtag="${esc(t)}" title="Remove tag">#${esc(t)} <span class="x">×</span></span>`)
     .join("");
   $("reader").innerHTML = `
     <h2>${esc(c.title)}</h2>
     <div class="rmeta">
-      <span class="pill ${esc(c.platform)}">${esc(c.platform)}</span>
-      <span>${(c.messages || []).length} messages</span>
-      <span>captured ${new Date(c.capturedAt).toLocaleString()}</span>
-      ${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">open original ↗</a>` : ""}
+      <span><span class="dot ${esc(c.platform)}"></span>${esc(name)}</span>
+      <span>${plural(n, "message")}</span>
+      <span>Saved ${shortDate(c.capturedAt)}, ${new Date(c.capturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+      ${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">Open in ${esc(name)} ${ICON.ext}</a>` : ""}
     </div>
     <div class="rbar">
-      <button class="primary" id="sync">Sync to Obsidian</button>
-      <button id="export">Export .md</button>
-      <label style="color:var(--muted);font-size:12px">Folder:
-        <select id="movesel">${folderOptions}</select>
-      </label>
-      <button id="del" style="margin-left:auto">Delete</button>
+      <button class="outline" id="sync">${ICON.sync}Sync to Obsidian</button>
+      <button id="export">${ICON.download}Export .md</button>
+      ${state.folders.length ? `<select id="movesel" title="Folder">${folderOptions}</select>` : ""}
+      <button id="addtag">${ICON.tag}Add tag</button>
+      <span class="sp"></span>
+      <button class="icon danger" id="del" title="Delete conversation">${ICON.trash}</button>
     </div>
     <div class="status" id="status"></div>
-    <div class="tagedit">
-      ${tagChips}
-      <input class="tagin" id="tagin" placeholder="add tag + Enter" autocomplete="off" />
-    </div>
+    <div class="tagedit" id="tagedit">${tagChips}</div>
     <div id="imagegallery"></div>
     <div id="messages">${renderMessages(c)}</div>`;
   renderConvImages(c);
@@ -381,9 +405,19 @@ function renderReader() {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
   $("del").onclick = () => deleteConv(c.id);
-  $("movesel").onchange = (e) => moveConv(c.id, e.target.value || null);
-  $("tagin").onkeydown = (e) => {
-    if (e.key === "Enter") addTag(c.id, e.target.value);
+  if ($("movesel")) $("movesel").onchange = (e) => moveConv(c.id, e.target.value || null);
+  $("addtag").onclick = () => {
+    let input = $("tagin");
+    if (!input) {
+      $("tagedit").insertAdjacentHTML("beforeend", `<input class="tagin" id="tagin" placeholder="tag name" autocomplete="off" />`);
+      input = $("tagin");
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") addTag(c.id, e.target.value);
+        if (e.key === "Escape") input.remove();
+      };
+      input.onblur = () => { if (!input.value.trim()) input.remove(); };
+    }
+    input.focus();
   };
   $("reader")
     .querySelectorAll("[data-rmtag]")
@@ -414,7 +448,7 @@ async function renderConvImages(c) {
   const top = document.getElementById("imagegallery");
   if (top) {
     top.innerHTML = order.length
-      ? `<div class="imghd">🖼 Images (${order.length})${order.length > 3 ? ` <button id="dlall">Download all</button>` : ""}</div>
+      ? `<div class="imghd">${plural(order.length, "image")}${order.length > 1 ? ` <button class="tiny" id="dlall">${ICON.download}Download all</button>` : ""}</div>
          <div class="imgstrip">${order.map(tag).join("")}</div>`
       : "";
     const dl = document.getElementById("dlall");
@@ -479,7 +513,7 @@ function msgTime(t) {
   if (t == null) return "";
   const ms = typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t);
   if (!ms || isNaN(ms)) return "";
-  return new Date(ms).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+  return shortDate(ms) + ", " + new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 // ChatGPT records saved before 1.2.2 may still carry ChatGPT's UI markup; clean
 // their text for display (cached per record object).
@@ -497,7 +531,9 @@ function cleanedView(c) {
 function renderMessages(c) {
   return (c.messages || [])
     .map((m) => {
-      const who = m.role === "assistant" ? CAMParsers.assistantName(c.platform) : "You";
+      const step = CAMParsers.messageStep(m);
+      if (step != null) return step ? `<div class="step">${ICON.step}<em>${esc(step)}</em></div>` : "";
+      const who = m.role === "assistant" ? `<span class="dot ${esc(c.platform)}"></span>${esc(CAMParsers.assistantName(c.platform))}` : "You";
       const t = msgTime(m.time);
       // Markdown-render the message body (renderer escapes HTML internally).
       const text = c.platform === "chatgpt" && m.role !== "user" ? CAMParsers.cleanChatGPTMarkup(m.text) : m.text;
@@ -597,14 +633,18 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-load();
+applyUrlParams();
+load().then(() => {
+  const sel = document.querySelector(".card.sel");
+  if (sel) sel.scrollIntoView({ block: "center" });
+});
 
 // Export all: every conversation as Markdown, in the same layout Obsidian sync
 // writes (AI Conversations/<Platform>/<file>.md, images under _attachments/),
 // packed into one .zip download.
 async function exportAll() {
   const btn = document.getElementById("exportAll");
-  const label = btn.textContent;
+  const label = btn.innerHTML;
   btn.disabled = true;
   try {
     const convs = await AnamneDB.getAllConversations();
@@ -634,8 +674,29 @@ async function exportAll() {
     console.error("[Anamne] export all failed", e);
     alert("Export failed: " + e.message);
   } finally {
-    btn.textContent = label;
+    btn.innerHTML = label;
     btn.disabled = false;
   }
 }
-document.getElementById("exportAll").onclick = exportAll;
+const exportBtn = document.getElementById("exportAll");
+exportBtn.innerHTML = ICON.download + "Export all";
+exportBtn.onclick = exportAll;
+$("newFolder").innerHTML = ICON.plus;
+$("searchwrap").insertAdjacentHTML("afterbegin", ICON.search);
+
+// Theme toggle; the choice is shared with the popup through localStorage.
+(function initThemeToggle() {
+  const btn = $("themebtn");
+  const isDark = () => document.documentElement.getAttribute("data-theme") === "dark";
+  const paint = () => {
+    btn.innerHTML = isDark() ? ICON.sun : ICON.moon;
+    btn.title = isDark() ? "Switch to light mode" : "Switch to dark mode";
+  };
+  btn.onclick = () => {
+    const next = isDark() ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("anamne-theme", next); } catch (e) {}
+    paint();
+  };
+  paint();
+})();

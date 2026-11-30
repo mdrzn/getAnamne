@@ -1,63 +1,34 @@
 "use strict";
-const SEEN_KEY = "cam_seen";
 const main = document.getElementById("main");
-let tab = "convs";
+const foot = document.getElementById("foot");
+
+const PLATFORM_NAMES = { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", perplexity: "Perplexity", grok: "Grok", deepseek: "DeepSeek" };
+const RECENT = 5;
+const MAX_HITS = 8;
+
+const ICO_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
+const ICO_OBS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 2.5l7.5 4.5v9L12 21.5 4.5 16V7z"/></svg>';
 
 function esc(s) {
-  return String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
-function openArchive() {
-  chrome.tabs.create({ url: chrome.runtime.getURL("archive.html") });
-}
-function openPrompts() {
-  chrome.tabs.create({ url: chrome.runtime.getURL("prompts.html") });
-}
-
-async function render() {
-  if (tab === "convs") return renderConvs(await AnamneDB.getAllConversations());
-  if (tab === "report") return renderReport(await AnamneDB.getAllConversations());
-  const store = await chrome.storage.local.get(SEEN_KEY);
-  return renderDebug(store[SEEN_KEY] || []);
+// The archive reads q, platform and id from its URL.
+function openArchive(params) {
+  const qs = new URLSearchParams(params || {}).toString();
+  chrome.tabs.create({ url: chrome.runtime.getURL("archive.html") + (qs ? "?" + qs : "") });
+  window.close();
 }
 
-// Monochrome icon for the sync header (emoji render full-color and clash with the
-// terracotta tile; inline SVG stays crisp and on-brand).
-const ICO_OBS = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 2.5l7.5 4.5v9L12 21.5 4.5 16V7z"/></svg>';
-
-// Short relative timestamp for the compact conversation list ("2m ago", "3h ago").
+// Short relative timestamp ("now", "12m", "7h", "3d"), then a date.
 function relTime(ts) {
   if (!ts) return "";
   const s = Math.max(0, (Date.now() - ts) / 1000);
-  if (s < 60) return "just now";
-  const m = Math.floor(s / 60); if (m < 60) return m + "m ago";
-  const h = Math.floor(m / 60); if (h < 24) return h + "h ago";
-  const d = Math.floor(h / 24); if (d < 7) return d + "d ago";
-  return new Date(ts).toLocaleDateString();
-}
-
-// The Obsidian sync header. It states its own status so "synced" is never ambiguous
-// and carries the "Sync N new" action. `pendingCount` = conversations not yet in vault.
-function syncRowsHtml(handle, pendingCount) {
-  let obs;
-  if (!Obsidian.supported()) {
-    obs = `<div class="srow"><div class="ico obs">${ICO_OBS}</div><span class="nm">Obsidian</span>
-      <span class="st">needs a Chromium browser</span></div>`;
-  } else if (!handle) {
-    obs = `<div class="srow"><div class="ico obs">${ICO_OBS}</div><span class="nm">Obsidian</span>
-      <span class="st">not connected</span>
-      <span class="act"><button class="primary" id="pickVault">Choose folder</button></span></div>`;
-  } else if (pendingCount) {
-    obs = `<div class="srow"><div class="ico obs">${ICO_OBS}</div><span class="nm">Obsidian</span>
-      <span class="st"><b>${esc(handle.name)}</b> · ${pendingCount} to sync</span>
-      <span class="act"><button class="primary" id="syncAll">Sync ${pendingCount} new</button></span></div>`;
-  } else {
-    obs = `<div class="srow"><div class="ico obs">${ICO_OBS}</div><span class="nm">Obsidian</span>
-      <span class="st"><b>${esc(handle.name)}</b> · <span class="ok">all synced</span></span>
-      <span class="act"><button id="changeVault">Change</button></span></div>`;
-  }
-
-  return `<div class="sync2">${obs}</div>`;
+  if (s < 60) return "now";
+  const m = Math.floor(s / 60); if (m < 60) return m + "m";
+  const h = Math.floor(m / 60); if (h < 24) return h + "h";
+  const d = Math.floor(h / 24); if (d < 7) return d + "d";
+  return new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 function setStatus(msg, kind) {
@@ -67,193 +38,136 @@ function setStatus(msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
-async function renderConvs(list) {
-  list = (list || []).sort((a, b) => (b.capturedAt || 0) - (a.capturedAt || 0));
-  const byId = new Map(list.map((c) => [c.id, c]));
-  const handle = Obsidian.supported() ? await Obsidian.getVaultHandle() : null;
-  const idx = await Obsidian.getSyncIndex();
-  const pendingCount = list.filter((c) => !Obsidian.isSynced(idx, c)).length;
-  // Obsidian writes are button-only (Chrome ties folder writes to a fresh user
-  // gesture; a silent write on popup open isn't possible, and the page-origin
-  // picker can't reach the vault handle).
-  const syncRows = syncRowsHtml(handle, pendingCount);
-  const foot = `<div class="footlinks">
-    <a id="openPrompts">Prompt library</a>
-    ${list.length ? `<a id="clearAll" class="danger">Clear all</a>` : ""}
-    <a id="openDiag">Diagnostics</a>
-    <a id="openReport">Report a problem</a>
-  </div>`;
-
-  if (!list.length) {
-    main.innerHTML =
-      syncRows +
-      `<div class="empty">No conversations captured yet.<br><br>
-      Open or refresh a chat on ChatGPT, Claude, Gemini, Perplexity, Grok or DeepSeek, then reopen this popup.</div>` +
-      foot;
-    wireVaultBar();
-    wireFooter();
-    return;
+function rowHtml(c, query) {
+  let title = esc(c.title || "Untitled");
+  if (query) {
+    const i = (c.title || "").toLowerCase().indexOf(query.toLowerCase());
+    if (i >= 0) {
+      const t = c.title || "";
+      title = esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + query.length)) + "</mark>" + esc(t.slice(i + query.length));
+    }
   }
-  // Launcher view: the few most recent captures (instant "it's working"
-  // confirmation); browsing lives in the full-page archive.
-  const recent = list.slice(0, 3);
-  main.innerHTML =
-    syncRows +
-    `<div class="status" id="status"></div>` +
-    `<div class="sechd"><span class="l">Recently captured</span><a id="openArchive2">Open archive (${list.length}) →</a></div>` +
-    recent
-      .map((c) => `<div class="row" data-id="${esc(c.id)}">
-        <div class="t"><span class="title">${esc(c.title)}</span><span class="pill ${esc(c.platform)}">${esc(c.platform)}</span><span class="time">${relTime(c.capturedAt)}</span></div>
-      </div>`)
-      .join("") +
-    foot;
-  const oa = document.getElementById("openArchive2");
-  if (oa) oa.onclick = openArchive;
-  main.querySelectorAll(".row").forEach((r) =>
-    r.addEventListener("click", () => viewConv(byId.get(r.dataset.id)))
-  );
-  wireVaultBar(list);
-  wireFooter();
+  return `<a class="row" data-id="${esc(c.id)}" title="${esc(PLATFORM_NAMES[c.platform] || c.platform)}">
+    <span class="dot ${esc(c.platform)}"></span><span class="title">${title}</span><span class="meta">${relTime(c.capturedAt)}</span></a>`;
 }
 
-// Footer text links: Prompt library, Clear all (confirm), Diagnostics.
-function wireFooter() {
-  const p = document.getElementById("openPrompts");
-  if (p) p.onclick = openPrompts;
-  const d = document.getElementById("openDiag");
-  if (d) d.onclick = () => { tab = "debug"; render(); };
-  const r = document.getElementById("openReport");
-  if (r) r.onclick = () => { tab = "report"; render(); };
-  const c = document.getElementById("clearAll");
-  if (c) c.onclick = async () => {
-    if (!confirm("Remove all conversations from this device? Files already written to your Obsidian folder stay where they are.")) return;
-    await AnamneDB.clearConversations();
-    chrome.action.setBadgeText({ text: "" });
-    render();
-  };
+// Title matches first, then conversations whose messages contain the query.
+function searchConvs(list, query) {
+  const q = query.toLowerCase();
+  const inTitle = [], inBody = [];
+  for (const c of list) {
+    if ((c.title || "").toLowerCase().includes(q)) inTitle.push(c);
+    else if ((c.messages || []).some((m) => (m.text || "").toLowerCase().includes(q))) inBody.push(c);
+  }
+  return inTitle.concat(inBody);
 }
 
-function wireVaultBar(convs) {
-  const pick = document.getElementById("pickVault");
-  if (pick)
-    pick.onclick = async () => {
-      try {
-        await Obsidian.pickVaultFolder();
-        render();
-      } catch (e) {
-        if (e && e.name !== "AbortError") setStatus("Couldn't open folder: " + e.message, "bad");
-      }
-    };
-  const change = document.getElementById("changeVault");
-  if (change)
-    change.onclick = async () => {
-      try {
-        await Obsidian.pickVaultFolder();
-        render();
-      } catch (e) {
-        if (e && e.name !== "AbortError") setStatus("Couldn't change folder: " + e.message, "bad");
-      }
-    };
-  const syncAll = document.getElementById("syncAll");
-  if (syncAll && convs)
-    syncAll.onclick = async () => {
-      setStatus("Syncing…");
-      try {
-        const r = await Obsidian.syncAllNew(convs);
-        if (r.errors.length)
-          setStatus(`Synced ${r.written}/${r.total}, ${r.errors.length} failed.`, "bad");
-        else setStatus(`Synced ${r.written} conversation${r.written === 1 ? "" : "s"} to your vault.`, "ok");
-        render();
-      } catch (e) {
-        setStatus(e.message, "bad");
-      }
-    };
-}
+let convs = [];
 
-function viewConv(c) {
-  const md = c.rawStream
-    ? `# ${c.title}\n\n_Raw streamed payload (first 50k chars) — for inspection:_\n\n${c.rawStream}`
-    : CAMParsers.toMarkdown(c);
+async function render() {
+  convs = (await AnamneDB.getAllConversations() || []).sort((a, b) => (b.capturedAt || 0) - (a.capturedAt || 0));
+  const handle = Obsidian.supported() ? await Obsidian.getVaultHandle() : null;
+  const idx = handle ? await Obsidian.getSyncIndex() : null;
+  const pending = handle ? convs.filter((c) => !Obsidian.isSynced(idx, c)).length : 0;
+  renderFooter(handle);
+  if (!convs.length) return renderEmpty();
+
+  const counts = {};
+  for (const c of convs) counts[c.platform] = (counts[c.platform] || 0) + 1;
+  const plats = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+
   main.innerHTML = `
-    <span class="back" id="back">← back</span>
-    <div class="btns">
-      <button class="primary" id="obsidian">Sync to Obsidian</button>
-      <button id="dl">Export .md</button>
-      <button id="copy">Copy Markdown</button>
+    <div class="search">${ICO_SEARCH}<input id="q" type="search" placeholder="Search ${convs.length} conversation${convs.length === 1 ? "" : "s"}" autocomplete="off" autofocus></div>
+    <div class="mix">
+      <div class="bar">${plats.map((p) => `<span class="${esc(p)}" style="flex:${counts[p]}"></span>`).join("")}</div>
+      <div class="legend">${plats.map((p) => `<a data-plat="${esc(p)}" title="Open ${esc(PLATFORM_NAMES[p] || p)} conversations"><span class="dot ${esc(p)}"></span>${esc(PLATFORM_NAMES[p] || p)} <b>${counts[p]}</b></a>`).join("")}</div>
     </div>
+    ${pending ? `<div class="syncbar"><span class="txt"><b>${pending}</b> new to save in <b>${esc(handle.name)}</b></span><button class="btn primary" id="syncAll">Sync</button></div>` : ""}
     <div class="status" id="status"></div>
-    <pre>${esc(md)}</pre>`;
-  document.getElementById("back").onclick = render;
-  document.getElementById("copy").onclick = () => navigator.clipboard.writeText(md);
-  document.getElementById("dl").onclick = () => {
-    const blob = new Blob([md], { type: "text/markdown" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = (c.title || "conversation").replace(/[^\w-]+/g, "_").slice(0, 60) + ".md";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    <div class="sechd"><span class="l" id="listLabel">Recent</span><a id="openArchive">Open archive</a></div>
+    <div class="list" id="list"></div>`;
+
+  const q = document.getElementById("q");
+  const showList = () => {
+    const query = q.value.trim();
+    const items = query ? searchConvs(convs, query).slice(0, MAX_HITS) : convs.slice(0, RECENT);
+    document.getElementById("listLabel").textContent = query ? (items.length ? "Matches" : "") : "Recent";
+    document.getElementById("list").innerHTML = items.length
+      ? items.map((c) => rowHtml(c, query)).join("")
+      : `<div class="none">Nothing matches “${esc(query)}”. Press Enter to search the archive.</div>`;
+    document.querySelectorAll(".row").forEach((r) => (r.onclick = () => openArchive({ id: r.dataset.id })));
   };
-  document.getElementById("obsidian").onclick = async () => {
+  q.addEventListener("input", showList);
+  q.addEventListener("keydown", (e) => {
+    const rows = [...document.querySelectorAll(".row")];
+    const cur = rows.findIndex((r) => r.classList.contains("kb"));
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!rows.length) return;
+      const next = e.key === "ArrowDown" ? Math.min(rows.length - 1, cur + 1) : Math.max(0, cur - 1);
+      rows.forEach((r, i) => r.classList.toggle("kb", i === next));
+    } else if (e.key === "Enter") {
+      if (cur >= 0) openArchive({ id: rows[cur].dataset.id });
+      else openArchive(q.value.trim() ? { q: q.value.trim() } : {});
+    }
+  });
+  showList();
+  document.getElementById("openArchive").onclick = () => openArchive(q.value.trim() ? { q: q.value.trim() } : {});
+  document.querySelectorAll("[data-plat]").forEach((a) => (a.onclick = () => openArchive({ platform: a.dataset.plat })));
+  const sync = document.getElementById("syncAll");
+  if (sync) sync.onclick = async () => {
+    sync.disabled = true;
     setStatus("Syncing…");
     try {
-      const r = await Obsidian.syncOne(c);
-      setStatus("Written to " + r.path, "ok");
+      const r = await Obsidian.syncAllNew(convs);
+      if (r.errors.length) setStatus(`Synced ${r.written} of ${r.total}. ${r.errors.length} failed: ${r.errors[0].message}`, "bad");
+      else { await render(); setStatus(`Synced ${r.written} conversation${r.written === 1 ? "" : "s"} to ${handle.name}.`, "ok"); }
     } catch (e) {
       setStatus(e.message, "bad");
+      sync.disabled = false;
     }
   };
 }
 
-function backToConvsLink() {
-  return `<span class="back" id="toConvs">← Back to conversations</span>`;
+function renderEmpty() {
+  main.innerHTML = `<div class="empty"><b>Nothing saved yet</b>
+    Open a conversation on one of these sites and it's saved here.
+    <div class="sites">${Object.keys(PLATFORM_NAMES).map((p) => `<span><span class="dot ${p}"></span>${PLATFORM_NAMES[p]}</span>`).join("")}</div></div>`;
 }
-function wireBackToConvs() {
-  const b = document.getElementById("toConvs");
-  if (b) b.onclick = () => { tab = "convs"; render(); };
-}
-function renderDebug(seen) {
-  if (!seen.length) {
-    main.innerHTML = backToConvsLink() + `<div class="empty">Nothing captured yet.<br><br>
-      Open a chat on a supported site, then reopen this.</div>`;
-    wireBackToConvs();
-    return;
+
+// Obsidian lives in the footer: a way in for people who want it, out of the way for
+// everyone else. The sync bar above appears only when there's something to sync.
+function renderFooter(handle) {
+  let obs = "";
+  if (Obsidian.supported()) {
+    obs = handle
+      ? `<a id="vault" title="Obsidian folder: ${esc(handle.name)}. Click to change.">${ICO_OBS}<span>${esc(handle.name)}</span></a>`
+      : `<a id="vault" title="Save conversations as Markdown notes in an Obsidian vault">${ICO_OBS}<span>Connect Obsidian</span></a>`;
   }
-  const matched = seen.filter((s) => s.matched).length;
-  main.innerHTML =
-    backToConvsLink() +
-    `<div class="hint">If capture isn't working, copy this log and send it to <b>hello@getanamne.com</b> — it shows which requests the page made (<b>${matched}</b> matched) so we can fix it fast.</div>
-     <div class="btns"><button class="primary" id="copylog">Copy log</button><button id="clearlog">Clear</button>${self.ANAMNE_CONFIG && self.ANAMNE_CONFIG.DEV ? `<button id="copygemini">Copy last Gemini body</button><button id="copychatgpt">Copy last ChatGPT body</button>` : ""}</div>` +
-    seen
-      .map(
-        (s) => `<div class="seen">
-          <span class="${s.matched ? "ok" : "no"}">${s.matched ? "✓ " + (s.platform || "") : "—"}</span>
-          <span class="u">${esc(s.url)}</span>
-          <span class="no">${esc((s.ctype || "").split(";")[0])}</span>
-        </div>`
-      )
-      .join("");
-  document.getElementById("copylog").onclick = () =>
-    navigator.clipboard.writeText(seen.map((s) => `${s.matched ? "MATCH" : "     "} ${s.url} [${s.ctype}]`).join("\n"));
-  document.getElementById("clearlog").onclick = async () => {
-    await chrome.storage.local.set({ [SEEN_KEY]: [] });
-    render();
+  foot.innerHTML = `${obs}<a id="openPrompts">Prompts</a><a id="openReport">Report a problem</a>
+    <span class="sp"></span><span class="ver">v${esc(chrome.runtime.getManifest().version)}</span>`;
+  const v = document.getElementById("vault");
+  if (v) v.onclick = async () => {
+    try {
+      await Obsidian.pickVaultFolder();
+      await render();
+    } catch (e) {
+      if (e && e.name !== "AbortError") setStatus("Couldn't open that folder: " + e.message, "bad");
+    }
   };
-  const copyBody = (platform, btnId) => {
-    const b = document.getElementById(btnId);
-    if (!b) return;
-    b.onclick = async () => {
-      const k = "cam_lastbody_" + platform;
-      const s = await chrome.storage.local.get(k);
-      if (!s[k]) { b.textContent = "none captured yet"; return; }
-      await navigator.clipboard.writeText(s[k]);
-      b.textContent = "Copied " + Math.round(s[k].length / 1024) + "KB ✓";
-      setTimeout(() => (b.textContent = "Copy last " + platform + " body"), 1500);
-    };
+  document.getElementById("openPrompts").onclick = () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL("prompts.html") });
+    window.close();
   };
-  copyBody("gemini", "copygemini");
-  copyBody("chatgpt", "copychatgpt");
-  wireBackToConvs();
+  document.getElementById("openReport").onclick = () => renderReport(convs);
+}
+
+function backLink() {
+  return `<span class="back" id="back">← Back</span>`;
+}
+function wireBack() {
+  const b = document.getElementById("back");
+  if (b) b.onclick = render;
 }
 
 // "Report a problem": a short, fixed-choice report sent to the developer only when
@@ -278,14 +192,14 @@ function renderReport(list) {
   };
   const opts = (xs) => xs.map((x) => `<option>${esc(x)}</option>`).join("");
   main.innerHTML =
-    backToConvsLink() +
+    backLink() +
     `<form class="report" id="reportForm">
       <label>Site<select id="rSite">${opts(Object.keys(REPORT_SITES))}</select></label>
       <label>Problem<select id="rProblem">${opts(REPORT_PROBLEMS)}</select></label>
       <label>Details <span class="opt">(optional)</span><textarea id="rNote" maxlength="600" rows="3" placeholder="What did you expect, and what happened?"></textarea></label>
       <label>Your email <span class="opt">(optional, if you'd like a reply)</span><input id="rEmail" type="email" maxlength="120"></label>
       <div class="hint" id="rAlso"></div>
-      <div class="btns"><button class="primary" id="rSend" type="submit">Send report</button></div>
+      <button class="btn primary" id="rSend" type="submit">Send report</button>
       <div class="status" id="status"></div>
     </form>`;
   const site = document.getElementById("rSite");
@@ -316,8 +230,8 @@ function renderReport(list) {
         }),
       });
       if (resp.ok) {
-        main.innerHTML = backToConvsLink() + `<div class="empty"><b>Thanks, report sent.</b><br>I'll look into it.</div>`;
-        wireBackToConvs();
+        main.innerHTML = backLink() + `<div class="done"><b>Thanks, report sent.</b>I'll look into it.</div>`;
+        wireBack();
         return;
       }
       setStatus(resp.status === 429 ? "Too many reports right now. Try again later." : "Couldn't send the report. Try again later.", "bad");
@@ -326,14 +240,8 @@ function renderReport(list) {
     }
     send.disabled = false;
   };
-  wireBackToConvs();
+  wireBack();
 }
-
-// Version label — read from the manifest so it can never drift from the real build.
-(function showVersion() {
-  const el = document.getElementById("verTag");
-  if (el) el.textContent = "v" + chrome.runtime.getManifest().version;
-})();
 
 // Theme toggle. The head script already set data-theme (saved choice or OS default);
 // this wires the header button to flip + persist it. The choice is shared across all

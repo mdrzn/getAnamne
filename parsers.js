@@ -67,8 +67,68 @@
   }
   const stripCodeSpans = (line) => line.replace(/(`+)[^`]*?\1/g, "");
 
+  // Generated UIs can repeat a block with a Svelte-style loop over an inline array:
+  // {#each [["GPT","Hi"],…] as [name, text]} <text>{name}</text>… {/each}. Expand it,
+  // one paragraph per item. Loops over anything but a JSON array literal stay as they are.
+  const RE_EACH_AS = /^\s+as\s+(\[[^\]]*\]|\{[^}]*\}|[A-Za-z_$][\w$]*)\s*(?:,\s*[A-Za-z_$][\w$]*\s*)?(?:\([^)]*\)\s*)?\}/;
+  function closingBracket(s, at) {
+    let depth = 0, str = false;
+    for (let i = at; i < s.length; i++) {
+      const ch = s[i];
+      if (str) { if (ch === "\\") i++; else if (ch === '"') str = false; continue; }
+      if (ch === '"') str = true;
+      else if (ch === "[" || ch === "{") depth++;
+      else if ((ch === "]" || ch === "}") && --depth === 0) return i;
+    }
+    return -1;
+  }
+  function eachScope(pattern, item) {
+    const names = (p) => p.slice(1, -1).split(",").map((x) => x.trim()).filter(Boolean);
+    if (pattern[0] === "[") {
+      const vals = Array.isArray(item) ? item : [];
+      return Object.fromEntries(names(pattern).map((n, i) => [n, vals[i]]));
+    }
+    if (pattern[0] === "{") {
+      const o = item && typeof item === "object" ? item : {};
+      return Object.fromEntries(names(pattern).map((n) => [n.split(":").pop().trim(), o[n.split(":")[0].trim()]]));
+    }
+    return { [pattern]: item };
+  }
+  function fillEach(body, scope) {
+    return body.replace(/\{\s*([A-Za-z_$][\w$]*)((?:\.[\w$]+|\[\d+\])*)\s*\}/g, (m, name, path) => {
+      if (!(name in scope)) return m;
+      let v = scope[name];
+      for (const k of path.match(/[\w$]+/g) || []) v = v == null ? v : v[k];
+      return v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+    });
+  }
+  function expandEach(text) {
+    let out = "", rest = text;
+    for (;;) {
+      const at = rest.indexOf("{#each");
+      if (at < 0) return out + rest;
+      const open = rest.indexOf("[", at);
+      const close = open >= 0 && /^\{#each\s*$/.test(rest.slice(at, open)) ? closingBracket(rest, open) : -1;
+      let items = null, head = null, end = -1;
+      if (close > 0) {
+        try { items = JSON.parse(rest.slice(open, close + 1)); } catch (_) {}
+        head = rest.slice(close + 1).match(RE_EACH_AS);
+        end = head ? rest.indexOf("{/each}", close + 1 + head[0].length) : -1;
+      }
+      if (!Array.isArray(items) || end < 0) { out += rest.slice(0, at + 6); rest = rest.slice(at + 6); continue; }
+      const body = rest.slice(close + 1 + head[0].length, end);
+      const blocks = items.map((it) =>
+        cleanChatGPTMarkup(fillEach(body, eachScope(head[1], it))).split("\n").filter((l) => l.trim()).join("\n")
+      ).filter(Boolean);
+      out += rest.slice(0, at) + "\n\n" + blocks.join("\n\n") + "\n\n";
+      rest = rest.slice(end + "{/each}".length);
+    }
+  }
+
   function cleanChatGPTMarkup(text) {
-    const lines = String(text || "").split("\n");
+    // Loops inside fenced code are code, so only the text between fences is expanded.
+    const lines = String(text || "").split(/^((?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[^\n]*$)/m)
+      .map((part, i) => (i % 2 ? part : expandEach(part))).join("").split("\n");
     const out = [];
     let fence = false, mode = null, depth = 0;
     for (const line of lines) {
@@ -152,6 +212,40 @@
     return out;
   }
 
+  // A ChatGPT tool call ({"query":…}, {"prompt":…}, {"search_query":[{"q":…}]}) as a
+  // short readable line. Non-JSON tool input is kept as it is.
+  const STEP_KEYS = ["prompt", "query", "queries", "search_query", "q"];
+  function stepText(raw) {
+    const s = String(raw || "").trim();
+    let o;
+    try { o = JSON.parse(s); } catch (_) { return s.slice(0, 300); }
+    if (!o || typeof o !== "object" || Array.isArray(o)) return s.slice(0, 300);
+    for (const k of STEP_KEYS) {
+      const v = o[k];
+      if (typeof v === "string" && v.trim()) return v.trim();
+      if (Array.isArray(v)) {
+        const xs = v.map((x) => (typeof x === "string" ? x : x && (x.q || x.query))).filter((x) => typeof x === "string" && x.trim());
+        if (xs.length) return xs.join(" · ");
+      }
+    }
+    return "";
+  }
+  // The step text of a message, or null when it's an ordinary message. Records saved
+  // before 1.2.4 have no kind, so a JSON tool call in their text also counts.
+  function messageStep(m) {
+    if (!m) return null;
+    if (m.kind === "step") return m.text || "";
+    if (m.role !== "assistant") return null;
+    const t = String(m.text || "").trim();
+    if (!t.startsWith("{") || !t.endsWith("}")) return null;
+    try {
+      const o = JSON.parse(t);
+      return o && typeof o === "object" && STEP_KEYS.some((k) => k in o) ? stepText(t) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function parseChatGPT(text, url) {
     const obj = JSON.parse(text);
     if (!obj || typeof obj !== "object") return null;
@@ -197,6 +291,14 @@
       }
       // Tool turns carry images only (their text is tool-call / caption plumbing);
       // everything else keeps its text exactly as before.
+      // An assistant message addressed to a tool (recipient "file_search", "web", …)
+      // is a tool call such as {"query":…}, kept as a short step line.
+      const toolCall = role === "assistant" && m.recipient && m.recipient !== "all";
+      if (toolCall) {
+        const step = stepText(textParts.join("\n"));
+        if (step) messages.push({ id: m.id, role: "assistant", kind: "step", text: step, images: [], time: m.create_time || null });
+        continue;
+      }
       let txt = role === "tool" ? "" : textParts.join("\n");
       txt = cleanChatGPTText(txt).trim();
       if (role !== "user") txt = cleanChatGPTMarkup(txt);
@@ -497,11 +599,17 @@
     };
   }
 
+  // One line, with Markdown emphasis characters escaped so the italics hold.
+  function stepLine(t) {
+    return String(t).replace(/\s+/g, " ").replace(/([*_`\\])/g, "\\$1").trim();
+  }
+
   function toMarkdown(conv) {
     const speaker = (role) => (role === "assistant" ? assistantName(conv.platform) : "You");
     let md = `# ${conv.title}\n\n_Platform: ${conv.platform}_\n\n`;
     for (const m of conv.messages) {
-      md += `**${speaker(m.role)}:**\n\n${m.text}\n\n---\n\n`;
+      const step = messageStep(m);
+      md += step != null ? `*${stepLine(step)}*\n\n` : `**${speaker(m.role)}:**\n\n${m.text}\n\n---\n\n`;
     }
     return md;
   }
@@ -661,6 +769,11 @@
     }
     let body = "";
     for (const m of conv.messages || []) {
+      const step = messageStep(m);
+      if (step != null) {
+        if (step) body += `*${stepLine(step)}*\n\n`;
+        continue;
+      }
       const ts = isoDateTime(m.time);
       body += `## ${speaker(m.role)}${ts ? " · " + ts : ""}\n\n`;
       let text = String(m.text || "").trim();
@@ -839,6 +952,7 @@
     alignTables,
     readTable,
     cleanChatGPTMarkup,
+    messageStep,
   };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;

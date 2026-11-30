@@ -13,7 +13,7 @@ ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to O
 
 - **Automatic capture:** open or refresh a conversation on a supported site and it's saved. No buttons, no copy and paste.
 - **One archive for every assistant:** filter by platform, file conversations into nested folders, add tags, select several and act on them at once.
-- **Full-text search** across titles and every message, with matches highlighted.
+- **Full-text search** across titles and every message, with matches highlighted, in the archive or straight from the popup.
 - **Obsidian sync:** each conversation becomes a Markdown note with YAML frontmatter, written into a folder of your vault. Re-syncing updates notes that changed.
 - **Images:** pictures generated in ChatGPT and Gemini, and the ones you uploaded, are stored with the conversation and written next to the note.
 - **Export all:** every conversation as Markdown, with its images, in one `.zip`. Single conversations export as `.md`.
@@ -23,7 +23,7 @@ ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to O
 
 ### Search
 
-![Searching for "schema" filters the list and highlights matches](docs/search.png)
+![Searching filters the list and highlights matches](docs/search.png)
 
 ### Obsidian
 
@@ -56,7 +56,7 @@ The file is named `2026-11-24 Database schema for a billing system (8f3a21c4).md
 | | |
 |---|---|
 | ![Prompt library](docs/prompts.png) | ![Popup](docs/popup.png) |
-| Prompts with `{{variables}}`, searchable, with a use count. Import and export as JSON. | The popup: Obsidian status, the latest captures and a link to the archive. |
+| Prompts with `{{variables}}`, searchable, with a use count. Import and export as JSON. | The popup: search, how many conversations you have per site and the latest ones. |
 
 <p><img src="docs/archive-dark.png" alt="The archive in dark theme"></p>
 
@@ -90,7 +90,7 @@ Anamne reads the JSON the chat sites already download, not the rendered page, so
 4. `background.js` turns them into one common shape with `parsers.js` and stores them in IndexedDB through `db.js`.
 5. `popup.js`, `archive.js` and `prompts.js` are the extension pages. `obsidian.js` writes to your vault from those pages, because the File System Access API needs a window and a click.
 
-When a site changes its API, the popup's **Diagnostics** view lists every request Anamne saw and whether it matched. Attach that log to a bug report.
+When a site changes its API, capture for that site stops and the service worker's console (`chrome://extensions` → Anamne → service worker) shows what couldn't be parsed.
 
 ## Privacy
 
@@ -135,7 +135,7 @@ To add a site:
 
 ## Contribute
 
-Bug reports and pull requests are welcome. For capture bugs, include the site, what you expected to see and the Diagnostics log from the popup, with private details removed. Keep pull requests focused, and add or update a test when you change parsing.
+Bug reports and pull requests are welcome. For capture bugs, include the site, what you expected to see and any `[Anamne]` warnings from the service worker console, with private details removed. If you don't use GitHub, **Report a problem** in the popup reaches me too. Keep pull requests focused, and add or update a test when you change parsing.
 
 ## Credits
 

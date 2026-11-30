@@ -1,21 +1,23 @@
 // Service worker. Receives capture payloads from the bridge, parses them with the
-// shared parsers, stores normalized conversations in IndexedDB (via db.js), and
-// keeps a rolling debug log of every endpoint seen (matched or not) in
-// chrome.storage so we can diagnose endpoint drift from the popup.
+// shared parsers and stores normalized conversations in IndexedDB (via db.js).
+// Parse failures go to this worker's console.
 importScripts("config.js", "db.js", "parsers.js", "platforms.js");
 
 // Verbose progress logging — only in DEV builds. Real failures use console.warn so they
 // stay visible in store builds for support diagnostics.
 const dlog = (...a) => { if (self.ANAMNE_CONFIG && self.ANAMNE_CONFIG.DEV) console.log(...a); };
 
-const SEEN_KEY = "cam_seen";
+// Up to 1.2.3 a request log and raw bodies were kept in chrome.storage for the
+// popup's Diagnostics view. Drop them on update.
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.remove(["cam_seen", ...["chatgpt", "claude", "gemini", "perplexity", "grok", "deepseek"].map((p) => "cam_lastbody_" + p)]);
+});
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || msg.from !== "cam" || !msg.payload) return;
   const p = msg.payload;
-  if (p.type === "seen") recordSeen(p);
-  else if (p.type === "capture") handleCapture(p, sender);
-  else if (p.type === "error") recordSeen({ url: "ERROR " + p.url, ctype: p.message, matched: false });
+  if (p.type === "capture") handleCapture(p, sender);
+  else if (p.type === "error") console.warn("[Anamne] capture error", p.url, p.message);
 });
 
 // Prompt-library picker (content script) requests — content scripts run in the
@@ -37,29 +39,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 });
 
-async function recordSeen(p) {
-  const store = await chrome.storage.local.get(SEEN_KEY);
-  const seen = store[SEEN_KEY] || [];
-  seen.unshift({
-    t: Date.now(),
-    url: p.url,
-    ctype: p.ctype || "",
-    matched: !!p.matched,
-    kind: p.kind || null,
-    platform: p.platform || null,
-  });
-  await chrome.storage.local.set({ [SEEN_KEY]: seen.slice(0, 200) });
-}
-
 // platform id → parser on CAMParsers
 const PARSERS = {
   chatgpt: "parseChatGPT", claude: "parseClaude", deepseek: "parseDeepSeek",
   grok: "parseGrok", perplexity: "parsePerplexity", gemini: "parseGemini",
 };
 
-// Key names and value types of a payload, two levels deep, never the values. Goes
-// into the Diagnostics log when a recognized response can't be parsed, so a user's
-// copied log shows how the site reshaped its data without exposing their chats.
+// Key names and value types of a payload, two levels deep, never the values. Logged
+// when a recognized response can't be parsed, so the warning shows how the site
+// reshaped its data without exposing anyone's chats.
 function payloadShape(body) {
   const t = (v) => (Array.isArray(v) ? "array(" + v.length + ")" : v === null ? "null" : typeof v);
   try {
@@ -84,37 +72,26 @@ async function handleCapture(p, sender) {
     // As of 2026, the streaming POST only returns a handoff envelope — the actual
     // reply streams over a separate SSE/WebSocket channel. No content to store; the
     // full-conversation GET (on load/refresh) is the clean source of truth.
-    return recordSeen({
-      url: p.url, ctype: "stream handoff (not stored — content is on resume-SSE/WS)",
-      matched: true, platform: p.platform, kind: "stream",
-    });
+    return;
   }
   let conv = null;
   try {
     const fnName = PARSERS[p.platform];
     if (fnName && self.CAMParsers[fnName]) conv = self.CAMParsers[fnName](p.body, p.url);
   } catch (e) {
-    return recordSeen({ url: "PARSE-ERR " + p.url, ctype: String(e), matched: false });
+    return console.warn("[Anamne] parse error", p.url, e);
   }
   if (!conv) {
-    // Gemini fans out dozens of batchexecute calls; only one carries the
-    // conversation. Don't spam the debug log with PARSE-EMPTY for the rest —
-    // the request is still visible via the "seen" entry from inject.js.
-    // hNvQHb is the conversation read, so a miss there is worth logging.
+    // Gemini fans out dozens of batchexecute calls; only hNvQHb carries the
+    // conversation, so only a miss there is worth logging.
     if (p.platform === "gemini" && !/rpcids=hNvQHb/.test(p.url)) return;
-    return recordSeen({ url: "PARSE-EMPTY " + p.url, ctype: "shape: " + payloadShape(p.body), matched: false });
-  }
-  // DEBUG (DEV only): stash the raw body of a successfully-parsed capture per platform
-  // so we can copy the exact payload from the popup's Diagnostics view (e.g. to build
-  // the Gemini image extractor) without hunting in DevTools.
-  if (self.ANAMNE_CONFIG && self.ANAMNE_CONFIG.DEV) {
-    try { chrome.storage.local.set({ ["cam_lastbody_" + p.platform]: p.body }); } catch (_) {}
+    return console.warn("[Anamne] nothing parsed", p.url, payloadShape(p.body));
   }
   try {
     await self.AnamneDB.saveCapture({ ...conv, capturedAt: Date.now() });
     await updateBadge();
   } catch (e) {
-    recordSeen({ url: "DB-ERR " + p.url, ctype: String(e), matched: false });
+    console.warn("[Anamne] save failed", p.url, e);
   }
   // Also capture images. ChatGPT bytes are fetched by the content script (the
   // download needs the page session); Gemini's image URLs are public, so the
