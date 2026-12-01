@@ -149,6 +149,6 @@ Bug reports and pull requests are welcome. For capture bugs, include the site, w
 
 ## Credits
 
-Made by [mdrzn](https://github.com/mdrzn). MIT License.
+Made by [mdrzn](https://github.com/mdrzn). GPL-3.0-or-later, see [LICENSE](LICENSE).
 
 Anamne is an independent project with no affiliation to OpenAI, Anthropic, Google, Perplexity, xAI, DeepSeek or Obsidian.
