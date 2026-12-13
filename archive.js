@@ -65,6 +65,7 @@ async function load() {
 // The popup opens the archive with ?q=, ?platform= or ?id= already chosen.
 function applyUrlParams() {
   const p = new URLSearchParams(location.search);
+  if (p.get("saved")==="1") state.savedOnly=true;
   if (p.get("q")) { state.query = p.get("q"); $("search").value = state.query; }
   if (p.get("platform")) state.platform = p.get("platform");
   if (p.get("id")) state.selectedId = p.get("id");
@@ -83,7 +84,7 @@ function filtered() {
     folderIds: currentFolderIds(),
     tag: state.tag,
   });
-  return state.hits && $("semantic").checked ? matches.sort((a,b)=>state.hits.get(a.id)-state.hits.get(b.id)) : matches;
+  return state.hits && state.semantic ? matches.sort((a,b)=>state.hits.get(a.id)-state.hits.get(b.id)) : matches;
 }
 function folderName(id) {
   const f = state.folders.find((x) => x.id === id);
@@ -91,6 +92,11 @@ function folderName(id) {
 }
 
 function renderAll() {
+  const list=filtered();
+  if (!list.some(x=>x.id===state.selectedId)) state.selectedId=list[0]?.id;
+  $("savedOnly").setAttribute("aria-pressed",!!state.savedOnly);
+  $("recent").setAttribute("aria-pressed",!state.savedOnly && !state.query && state.platform==="all" && state.folderSel==="all" && !state.tag);
+  $("hint").hidden=!state.folders.length||!!localStorage.folderHint;
   renderSidebar();
   renderList();
   renderReader();
@@ -100,8 +106,8 @@ function renderAll() {
 function renderSidebar() {
   // "Unfiled" only means something once there are folders.
   const unfiled = state.convs.filter((c) => c.folderId == null).length;
+  $("recent").innerHTML="Recent <span>"+state.convs.length+"</span>";
   $("views").innerHTML =
-    navRow("all", ICON.all, "All conversations", state.convs.length, state.folderSel === "all") +
     (state.folders.length ? navRow("unfiled", ICON.inbox, "Unfiled", unfiled, state.folderSel === "unfiled") : "");
 
   // Sites with at least one conversation; clicking the active one clears the filter.
@@ -261,12 +267,17 @@ function renderList(scrollOnly=false) {
   $("list")
     .querySelectorAll(".card")
     .forEach((el) => {
-      el.querySelector(".cbody").onclick = () => {
+      el.oncontextmenu=e=>UI.menu(el,[["Open",()=>el.querySelector(".cbody").click()],["Select range",()=>{selectRange(el.dataset.id,listIds);renderList()}],["Delete",()=>deleteConv(el.dataset.id),true]],e);
+      el.querySelector(".cbody").onclick = e => {
+        if(e.shiftKey){selectRange(el.dataset.id,listIds);renderList();return;}
+        state.anchor=el.dataset.id;
         state.selectedId = el.dataset.id;
         renderList();
         renderReader();
       };
-      el.querySelector("[data-ck]").addEventListener("change", (e) => {
+      el.querySelector("[data-ck]").addEventListener("click", (e) => {
+        if(e.shiftKey)selectRange(el.dataset.id,listIds,e.target.checked);
+        state.anchor=el.dataset.id;
         e.target.checked ? state.checked.add(el.dataset.id) : state.checked.delete(el.dataset.id);
         renderList();
       });
@@ -362,6 +373,8 @@ function renderReader() {
     $("reader").innerHTML = `<div class="empty">Select a conversation to read it here.</div>`;
     return;
   }
+  if($("reader").dataset.chat!==c.id)$("reader").scrollTop=0;
+  $("reader").dataset.chat=c.id;
   const url = CAMParsers.sourceUrl(c);
   const name = CAMParsers.assistantName(c.platform);
   const n = (c.messages || []).filter((m) => CAMParsers.messageStep(m) == null).length;
@@ -374,7 +387,7 @@ function renderReader() {
     .map((t) => `<span class="tagchip" data-rmtag="${esc(t)}" title="Remove tag">#${esc(t)} <span class="x">×</span></span>`)
     .join("");
   $("reader").innerHTML = `
-    <h2>${esc(c.title)}</h2>
+    <button id="moreChat"></button><h2>${esc(c.title)}</h2>
     <div class="rmeta">
       <span><span class="dot ${esc(c.platform)}"></span>${esc(name)}</span>
       <span>${plural(n, "message")}</span>
@@ -398,6 +411,10 @@ function renderReader() {
   addCodeCopyButtons();
 
   wireMessages(c);
+  const items=["relate","exclude","del"].map(id=>{
+    const el=$(id);el.hidden=true;return [el.title||el.textContent,()=>el.click(),id==="del"];
+  });
+  UI.label($("moreChat"),"more","Conversation actions").onclick=()=>UI.menu($("moreChat"),items);
   $("sync").onclick = async () => {
     setStatus("Syncing…");
     try {
@@ -506,6 +523,7 @@ function addCodeCopyButtons() {
   document.querySelectorAll("#messages .txt.md pre").forEach((pre) => {
     if (pre.querySelector(".copybtn")) return;
     const code = pre.textContent;
+    colorCode(pre.querySelector("code")||pre);
     const btn = document.createElement("button");
     btn.className = "copybtn";
     btn.textContent = "Copy";
@@ -622,11 +640,19 @@ $("search").addEventListener("input", (e) => {
 
 // Keyboard nav: "/" focus search, ↑/↓ move selection, Enter open, Esc clear.
 document.addEventListener("keydown", (e) => {
+  if(document.querySelector("dialog[open]"))return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
-  if (e.key === "/" && !typing) { e.preventDefault(); $("search").focus(); return; }
+  if (e.key === "/" && !typing) {
+    e.preventDefault();
+    const layout=document.querySelector(".layout");
+    if(layout.classList.contains("reading"))$("reading").click();
+    if(layout.classList.contains("collapsed"))$("panel").click();
+    $("search").focus();return;
+  }
   if (e.key === "Escape") {
     if (typing) { document.activeElement.blur(); return; }
     if (state.checked.size) { state.checked.clear(); renderList(); }
+    else if(document.querySelector(".layout.reading"))$("reading").click();
     return;
   }
   if (typing) return;
@@ -679,17 +705,19 @@ $("searchwrap").insertAdjacentHTML("afterbegin", ICON.search);
     try { localStorage.setItem("anamne-theme", next); chrome.storage.local.set({theme:next}); } catch (e) {}
     paint();
   };
+  addEventListener("storage",paint);
   paint();
 })();
 
 let worker,sequence=0,dirty=true;
 function requestSearch(reset=false) {
+  $("filters").setAttribute("aria-pressed",!!state.semantic);
   dirty ||= reset;
   sequence++;
   if (!state.query.trim()) {
     state.hits=null;
     $("searchStatus").textContent="";
-    renderList(); renderReader(); return;
+    renderAll(); return;
   }
   $("searchStatus").textContent="Searching…";
   worker ||= new Worker("search-worker.js");
@@ -699,16 +727,16 @@ function requestSearch(reset=false) {
     state.hits=new Map((data.hits||[]).map((id,i)=>[id,i]));
     const list=filtered();
     if (!list.some(c=>c.id===state.selectedId)) state.selectedId=list[0]?.id;
-    $("list").scrollTop=0; renderList(); renderReader();
+    $("list").scrollTop=0; renderAll();
   };
-  worker.postMessage({query:state.query,reset:dirty,seq:sequence,semantic:$("semantic").checked});
+  worker.postMessage({query:state.query,reset:dirty,seq:sequence,semantic:state.semantic});
   dirty=false;
 }
 $("list").addEventListener("scroll",()=>{
   const start=Math.max(0,Math.floor($("list").scrollTop/106)-6);
   if (Math.abs(start-windowStart)>=4) renderList(true);
 });
-$("semantic").onchange=()=>requestSearch();
+
 $("savedOnly").onclick=()=>{
   state.savedOnly=!state.savedOnly;
   $("savedOnly").setAttribute("aria-pressed",String(state.savedOnly));
@@ -754,7 +782,7 @@ function wireMessages(c) {
   };
   for (const id of c.related||[]) {
     const linked=state.convs.find(x=>x.id===id);
-    if (linked) control($("relations"),linked.title,()=>{state.selectedId=id;renderAll();});
+    if (linked) control($("relations"),linked.title,()=>{$("recent").click();state.selectedId=id;renderAll();});
     control($("relations"),"×",async ()=>{
       await AnamneDB.updateConversation(c.id,{related:c.related.filter(x=>x!==id)}); await load();
     }).title="Remove link";
@@ -771,24 +799,27 @@ function wireMessages(c) {
       if (!saved[key].star && !saved[key].note) delete saved[key];
       await AnamneDB.updateConversation(c.id,{saved}); await load();
     };
-    control(actions,rec.star?"★ Saved":"☆ Save",()=>change({star:!rec.star})).setAttribute("aria-pressed",!!rec.star);
+    UI.label(control(actions,"",()=>change({star:!rec.star})),"star",rec.star?"Unsave message":"Save message").setAttribute("aria-pressed",!!rec.star);
+    const menu=document.createElement("div");
     control(actions,"Copy Markdown",async ()=>{await navigator.clipboard.writeText(m.text);setStatus("Copied","ok");});
-    control(actions,"Note",()=>{
+    control(menu,"Note",()=>{
       const note=prompt("Personal note",rec.note||"");
       if (note!==null) return change({note});
     });
-    control(actions,"Save prompt",async ()=>{
+    control(menu,"Save prompt",async ()=>{
       const title=prompt("Prompt title",m.text.slice(0,48));
       if (!title) return;
       await AnamneDB.putPrompt({id:crypto.randomUUID(),title,body:m.text,tags:[],createdAt:Date.now(),updatedAt:Date.now(),useCount:0});
       setStatus("Saved to Prompts","ok");
     });
-    control(actions,"Export .md",()=>{
+    control(menu,"Export .md",()=>{
       const a=document.createElement("a");
       a.download=CAMParsers.vaultFilename(c).replace(/\.md$/," - "+(i+1)+".md");
       a.href=URL.createObjectURL(new Blob([m.text+"\n\n"+(rec.note||"")],{type:"text/markdown"}));
       a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
     });
+    UI.label(actions.lastChild,"copy","Copy Markdown");
+    const more=UI.label(control(actions,"",()=>UI.menu(more,[...menu.children].map(b=>[b.textContent,()=>b.click()]))),"more","Message actions");
     if (rec.note) {
       const note=document.createElement("div"); note.className="personal"; note.textContent=rec.note; el.append(note);
     }
@@ -824,6 +855,7 @@ function wireMessages(c) {
   }
 }
 applyUrlParams();
+bootArchive();
 savedSearches();
 load().then(()=>{
   $("list").scrollTop=Math.max(0,filtered().findIndex(c=>c.id===state.selectedId)*106-160);

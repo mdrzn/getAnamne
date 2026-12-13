@@ -47,18 +47,27 @@ function rowHtml(c, query) {
       title = esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + query.length)) + "</mark>" + esc(t.slice(i + query.length));
     }
   }
-  return `<a class="row" data-id="${esc(c.id)}" title="${esc(PLATFORM_NAMES[c.platform] || c.platform)}">
+  return `<a tabindex="0" class="row" data-id="${esc(c.id)}" title="${esc(PLATFORM_NAMES[c.platform] || c.platform)}">
     <span class="dot ${esc(c.platform)}"></span><span class="title">${title}</span><span class="meta">${relTime(c.capturedAt)}</span></a>`;
 }
 
 // Title matches first, then conversations whose messages contain the query.
+UI.label(document.getElementById("settings"),"gear","Settings");
 const pause=document.getElementById("pause");
-chrome.storage.local.get("pause").then(r=>{pause.value=r.pause>Date.now()?"paused":"0";});
+async function showPause(){
+  const {pause:end,settings={}}=await chrome.storage.local.get(["pause","settings"]);
+  pause.value=end>Date.now()?"paused":"0";
+  const off=settings.disabled?.length===6;
+  pause.options[0].textContent=off?"Sites off":"Saving chats";
+  document.getElementById("captureDot").classList.toggle("off",off||end>Date.now());
+  pause.title=end>Date.now()?"Paused until "+new Date(end).toLocaleString():"Pause automatic saving";
+}
+showPause();
 pause.onchange=async ()=>{
   const tomorrow=new Date(); tomorrow.setHours(24,0,0,0);
   const until=pause.value==="day"?+tomorrow:Date.now()+Number(pause.value)*60000;
   await chrome.storage.local.set({pause:until});
-  pause.value=until>Date.now()?"paused":"0";
+  await showPause();
 };
 let searchWorker,seq=0;
 let convs = [];
@@ -79,14 +88,15 @@ async function render() {
     <div class="search">${ICO_SEARCH}<input id="q" type="search" placeholder="Search ${convs.length} conversation${convs.length === 1 ? "" : "s"}" autocomplete="off" autofocus></div>
     <div class="mix">
       <div class="bar">${plats.map((p) => `<span class="${esc(p)}" style="flex:${counts[p]}"></span>`).join("")}</div>
-      <div class="legend">${plats.map((p) => `<a data-plat="${esc(p)}" title="Open ${esc(PLATFORM_NAMES[p] || p)} conversations"><span class="dot ${esc(p)}"></span>${esc(PLATFORM_NAMES[p] || p)} <b>${counts[p]}</b></a>`).join("")}</div>
+      <div class="legend">${plats.map((p) => `<a tabindex="0" data-plat="${esc(p)}" title="Open ${esc(PLATFORM_NAMES[p] || p)} conversations"><span class="dot ${esc(p)}"></span>${esc(PLATFORM_NAMES[p] || p)} <b>${counts[p]}</b></a>`).join("")}</div>
     </div>
     ${pending ? `<div class="syncbar"><span class="txt"><b>${pending}</b> new to save in <b>${esc(handle.name)}</b></span><button class="btn primary" id="syncAll">Sync</button></div>` : ""}
     <div class="status" id="status"></div>
-    <div class="sechd"><span class="l" id="listLabel">Recent</span><a id="openArchive">Open archive</a></div>
+    <div class="sechd"><div><button id="recentTab" aria-pressed="true">Recent</button><button id="savedTab" aria-pressed="false">Saved</button></div><a tabindex="0" id="openArchive">Open archive ↗</a></div>
     <div class="list" id="list"></div>`;
 
   const q = document.getElementById("q");
+  let saved=false;
   const showList = (hits) => {
     const query = q.value.trim();
     if (query && !hits) {
@@ -99,12 +109,17 @@ async function render() {
       searchWorker.postMessage({query,seq:++seq});
       return;
     }
-    const items=query ? convs.filter(c=>hits.has(c.id)).slice(0,MAX_HITS) : convs.slice(0,RECENT);
-    document.getElementById("listLabel").textContent = query ? (items.length ? "Matches" : "") : "Recent";
+    const items=convs.filter(c=>(!query||hits.has(c.id))&&(!saved||c.starred)).slice(0,query?MAX_HITS:RECENT);
     document.getElementById("list").innerHTML = items.length
       ? items.map((c) => rowHtml(c, query)).join("")
-      : `<div class="none">Nothing matches “${esc(query)}”. Press Enter to search the archive.</div>`;
-    document.querySelectorAll(".row").forEach((r) => (r.onclick = () => openArchive({ id: r.dataset.id })));
+      : !query ? '<div class="none">Star a message in the archive to find it here.</div>' : `<div class="none">Nothing matches “${esc(query)}”. Press Enter to search the archive.</div>`;
+    document.querySelectorAll(".row").forEach((r) => (r.onclick = () => openArchive({id:r.dataset.id, ...(saved?{saved:"1"}:{})})));
+  };
+  for(const id of ["recentTab","savedTab"]) document.getElementById(id).onclick=()=>{
+    saved=id==="savedTab";
+    document.getElementById("recentTab").setAttribute("aria-pressed",!saved);
+    document.getElementById("savedTab").setAttribute("aria-pressed",saved);
+    showList();
   };
   q.addEventListener("input", ()=>showList());
   q.addEventListener("keydown", (e) => {
@@ -116,12 +131,12 @@ async function render() {
       const next = e.key === "ArrowDown" ? Math.min(rows.length - 1, cur + 1) : Math.max(0, cur - 1);
       rows.forEach((r, i) => r.classList.toggle("kb", i === next));
     } else if (e.key === "Enter") {
-      if (cur >= 0) openArchive({ id: rows[cur].dataset.id });
-      else openArchive(q.value.trim() ? { q: q.value.trim() } : {});
+      if (cur >= 0) openArchive({ id: rows[cur].dataset.id, saved:saved?"1":"" });
+      else openArchive({q:q.value.trim(),saved:saved?"1":""});
     }
   });
   showList();
-  document.getElementById("openArchive").onclick = () => openArchive(q.value.trim() ? { q: q.value.trim() } : {});
+  document.getElementById("openArchive").onclick = () => openArchive({q:q.value.trim(),saved:saved?"1":""});
   document.querySelectorAll("[data-plat]").forEach((a) => (a.onclick = () => openArchive({ platform: a.dataset.plat })));
   const sync = document.getElementById("syncAll");
   if (sync) sync.onclick = async () => {
@@ -140,8 +155,9 @@ async function render() {
 }
 
 function renderEmpty() {
-  main.innerHTML = `<div class="empty"><b>Nothing saved yet</b>
-    Open a conversation on one of these sites and it's saved here.
+  main.innerHTML = `<div class="empty"><b>Save your first conversation</b>
+    Open a chat on a supported site to save it automatically.
+    <a class="import" target="_blank" href="archive.html#settings/import">Import existing conversations</a>
     <div class="sites">${Object.keys(PLATFORM_NAMES).map((p) => `<span><span class="dot ${p}"></span>${PLATFORM_NAMES[p]}</span>`).join("")}</div></div>`;
 }
 
@@ -154,8 +170,7 @@ function renderFooter(handle) {
       ? `<a id="vault" title="Obsidian folder: ${esc(handle.name)}. Click to change.">${ICO_OBS}<span>${esc(handle.name)}</span></a>`
       : `<a id="vault" title="Save conversations as Markdown notes in an Obsidian vault">${ICO_OBS}<span>Connect Obsidian</span></a>`;
   }
-  foot.innerHTML = `${obs}<a id="openPrompts">Prompts</a><a id="openReport">Report a problem</a>
-    <span class="sp"></span><span class="ver">v${esc(chrome.runtime.getManifest().version)}</span>`;
+  foot.innerHTML = obs+'<span class="sp"></span><a id="openPrompts">Prompts ↗</a>';
   const v = document.getElementById("vault");
   if (v) v.onclick = async () => {
     try {
@@ -169,88 +184,7 @@ function renderFooter(handle) {
     chrome.tabs.create({ url: chrome.runtime.getURL("prompts.html") });
     window.close();
   };
-  document.getElementById("openReport").onclick = () => renderReport(convs);
-}
-
-function backLink() {
-  return `<span class="back" id="back">← Back</span>`;
-}
-function wireBack() {
-  const b = document.getElementById("back");
-  if (b) b.onclick = render;
-}
-
-// "Report a problem": a short, fixed-choice report sent to the developer only when
-// the user clicks Send. No conversation content and no request log is included.
-const REPORT_URL = "https://getanamne.com/report.php";
-const REPORT_SITES = { ChatGPT: "chatgpt", Claude: "claude", Gemini: "gemini", Perplexity: "perplexity", Grok: "grok", DeepSeek: "deepseek", "All sites": null };
-const REPORT_PROBLEMS = ["Conversations aren't saved", "Some messages are missing", "Images aren't saved", "Obsidian sync doesn't work", "Something else"];
-
-function browserLabel() {
-  const ua = navigator.userAgent;
-  const m = ua.match(/(Edg|OPR|Chrome)\/(\d+)/);
-  const name = m ? { Edg: "Edge", OPR: "Opera", Chrome: "Chrome" }[m[1]] + " " + m[2] : "Unknown browser";
-  const os = /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /CrOS/.test(ua) ? "ChromeOS" : /Linux/.test(ua) ? "Linux" : "";
-  return os ? name + " · " + os : name;
-}
-
-function renderReport(list) {
-  const lastSaved = (site) => {
-    const key = REPORT_SITES[site];
-    const ts = Math.max(0, ...list.filter((c) => !key || c.platform === key).map((c) => c.capturedAt || 0));
-    return ts ? new Date(ts).toISOString().slice(0, 10) : "never";
-  };
-  const opts = (xs) => xs.map((x) => `<option>${esc(x)}</option>`).join("");
-  main.innerHTML =
-    backLink() +
-    `<form class="report" id="reportForm">
-      <label>Site<select id="rSite">${opts(Object.keys(REPORT_SITES))}</select></label>
-      <label>Problem<select id="rProblem">${opts(REPORT_PROBLEMS)}</select></label>
-      <label>Details <span class="opt">(optional)</span><textarea id="rNote" maxlength="600" rows="3" placeholder="What did you expect, and what happened?"></textarea></label>
-      <label>Your email <span class="opt">(optional, if you'd like a reply)</span><input id="rEmail" type="email" maxlength="120"></label>
-      <div class="hint" id="rAlso"></div>
-      <button class="btn primary" id="rSend" type="submit">Send report</button>
-      <div class="status" id="status"></div>
-    </form>`;
-  const site = document.getElementById("rSite");
-  const also = () => {
-    document.getElementById("rAlso").textContent =
-      `Also sent: Anamne v${chrome.runtime.getManifest().version}, ${browserLabel()}, last save from ${site.value}: ${lastSaved(site.value)}. ` +
-      `Nothing from your conversations is included.`;
-  };
-  site.onchange = also;
-  also();
-  document.getElementById("reportForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const send = document.getElementById("rSend");
-    send.disabled = true;
-    setStatus("Sending…");
-    try {
-      const resp = await fetch(REPORT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          site: site.value,
-          problem: document.getElementById("rProblem").value,
-          note: document.getElementById("rNote").value,
-          email: document.getElementById("rEmail").value,
-          version: chrome.runtime.getManifest().version,
-          browser: browserLabel(),
-          lastSaved: lastSaved(site.value),
-        }),
-      });
-      if (resp.ok) {
-        main.innerHTML = backLink() + `<div class="done"><b>Thanks, report sent.</b>I'll look into it.</div>`;
-        wireBack();
-        return;
-      }
-      setStatus(resp.status === 429 ? "Too many reports right now. Try again later." : "Couldn't send the report. Try again later.", "bad");
-    } catch (_) {
-      setStatus("Couldn't send the report. Check your connection.", "bad");
-    }
-    send.disabled = false;
-  };
-  wireBack();
+  for (const a of foot.querySelectorAll("a")) a.tabIndex=0;
 }
 
 // Theme toggle. The head script already set data-theme (saved choice or OS default);

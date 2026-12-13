@@ -10,7 +10,7 @@
 (function (root) {
   "use strict";
   const DB_NAME = "anamne";
-  const DB_VERSION = 5;
+  const DB_VERSION = 6;
   const META = "summaries";
   const KV = "kv";
   const CONV = "conversations";
@@ -29,9 +29,9 @@
         if (!db.objectStoreNames.contains(CONV)) db.createObjectStore(CONV, { keyPath: "id" });
         if (!db.objectStoreNames.contains(FOLDERS)) db.createObjectStore(FOLDERS, { keyPath: "id" });
         if (!db.objectStoreNames.contains(PROMPTS)) db.createObjectStore(PROMPTS, { keyPath: "id" });
-        if (!db.objectStoreNames.contains(META)) {
-          const meta = db.createObjectStore(META, {keyPath:"id"});
-          meta.createIndex("files", "files", {multiEntry:true});
+        {
+          const meta = db.objectStoreNames.contains(META) ? req.transaction.objectStore(META) : db.createObjectStore(META, {keyPath:"id"});
+          if (!meta.indexNames.contains("files")) meta.createIndex("files", "files", {multiEntry:true});
           const scan = req.transaction.objectStore(CONV).openCursor();
           scan.onsuccess = () => {
             const row = scan.result;
@@ -84,7 +84,7 @@
   function summary(c) {
     return {id:c.id, platform:c.platform, title:c.title, capturedAt:c.capturedAt,
       exportVersion:c.exportVersion, folderId:c.folderId, tags:c.tags || [],
-      files:(c.images || []).map(x => x.fileId)};
+      starred:Object.values(c.saved||{}).some(v=>v.star), files:(c.images || []).map(x => x.fileId)};
   }
   const summaries = () => op(META, "readonly", s => s.getAll());
   // Only await IndexedDB requests inside this callback. Resolve after COMMIT.
@@ -235,7 +235,21 @@
   const getAllAssetIds = () => op(ASSETS, "readonly", (s) => s.getAllKeys());
   const hasAsset = async (id) => (await op(ASSETS, "readonly", (s) => s.getKey(id))) != null;
 
-  const api = {
+  async function storageSizes(){
+    const db=await openDB();
+    return Promise.all([CONV,ASSETS].map(store=>new Promise((resolve,reject)=>{
+      const req=db.transaction(store).objectStore(store).openCursor();
+      let bytes=0;
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const cursor=req.result;
+        if(!cursor)return resolve(bytes);
+        bytes+=store===ASSETS?cursor.value.bytes?.size||0:new Blob([JSON.stringify(cursor.value)]).size;
+        cursor.continue();
+      };
+    })));
+  }
+  const api = {storageSizes,
     openDB, summaries, pruneAssets, deleteMany, storeAsset, mergeArchive, snapshot,
     kvGet, kvSet, kvDel,
     getConversation, getAllConversations, countConversations,

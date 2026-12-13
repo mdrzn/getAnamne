@@ -1,0 +1,9 @@
+#favorite{float:right}
+#favorite[aria-pressed=true] svg{fill:currentColor;color:var(--blue)}
+#variables{display:flex;flex-wrap:wrap;gap:12px}
+#variables label{display:grid;gap:6px;max-width:100%;overflow-wrap:anywhere}
+.toolbar{display:flex;gap:6px}
+.toolbar input{min-width:0}
+#preview{font:var(--reader-size)/1.6 system-ui;min-height:180px}
+.rowbtns{flex-wrap:wrap}
+@media(max-width:700px){.layout{display:block;overflow:auto}.left{max-height:34vh}header{flex-wrap:wrap;height:auto;padding:8px}.right{padding:16px}}

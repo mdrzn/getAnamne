@@ -12,7 +12,7 @@ mkdir -p dist
 # Explicit allowlist of runtime files (safer than excludes).
 FILES=(
   manifest.json
-  config.js theme.js platforms.js
+  config.js theme.js platforms.js ui.js ui.css archive.css popup.css settings.css prompts.css archive-tools.js
   background.js inject.js claude-rest.js bridge.js picker.js
   parsers.js archive-logic.js prompt-logic.js db.js obsidian.js md.js zip.js
   popup.html popup.js

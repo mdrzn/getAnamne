@@ -106,22 +106,22 @@
     @media (prefers-reduced-motion:no-preference){ .row,.iconbtn,footer a{transition:background .12s,color .12s;} }
   </style>
   <script src="theme.js"></script>
-</head>
+<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="popup.css"></head>
 <body>
   <header>
     <img src="icons/icon128.png" alt="" />
     <h1>Anamne</h1>
-    <select id="pause" aria-label="Capture" style="max-width:122px;background:var(--bg);color:var(--ink);border:0">
-      <option value="0">Recording</option><option value="15">Pause 15 min</option><option value="60">Pause 1 hour</option>
+    <i id="captureDot"></i><select id="pause" aria-label="Capture" style="max-width:122px;background:var(--bg);color:var(--ink);border:0">
+      <option value="0">Saving chats</option><option value="15">Pause 15 min</option><option value="60">Pause 1 hour</option>
       <option value="day">Until tomorrow</option><option value="paused" disabled>Paused</option>
     </select>
-    <a href="settings.html" target="_blank" style="color:var(--muted)">Settings</a>
+    <a class="iconbtn" href="archive.html#settings" target="_blank" id="settings"></a>
     <button class="iconbtn" id="themebtn" type="button" aria-label="Toggle dark mode"></button>
   </header>
   <main id="main"></main>
   <footer id="foot"></footer>
   <script src="config.js"></script>
-  <script src="db.js"></script>
+  <script src="ui.js"></script><script src="db.js"></script>
   <script src="parsers.js"></script>
   <script src="obsidian.js"></script>
   <script src="popup.js"></script>

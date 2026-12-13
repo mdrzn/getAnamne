@@ -1,0 +1,8 @@
+#captureDot{background:#548359;border-radius:50%;width:7px;height:7px;margin-right:-7px}
+#captureDot.off{background:#b4703a}
+#pause{font-size:12px;padding:4px;cursor:pointer}
+.sechd button{background:none;color:var(--muted);border:0;padding:4px 10px;font-weight:550;font-size:12px}
+.sechd button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px #20161216}
+.empty .import{display:block;width:fit-content;margin:18px auto;background:var(--grad);color:white;padding:9px 16px;text-decoration:none;border-radius:8px}
+#vault{max-width:245px}#vault span{overflow:hidden;text-overflow:ellipsis}
+footer a,.row,.sechd a{color:var(--ink)}

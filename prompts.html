@@ -71,7 +71,7 @@
     [data-theme="dark"] .item.sel{background:var(--surface);}
   </style>
   <script src="theme.js"></script>
-</head>
+<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="prompts.css"></head>
 <body>
   <header>
     <span class="brand"><img src="icons/icon128.png" alt="" />Anamne <span class="page">Prompts</span></span>
@@ -84,12 +84,12 @@
   </header>
   <div class="layout">
     <section class="left">
-      <div class="toolbar"><input class="search" id="search" placeholder="Search prompts…" autocomplete="off" /></div>
+      <div class="toolbar"><input class="search" id="search" placeholder="Search prompts…" autocomplete="off" /><select id="sort" aria-label="Sort prompts"><option value="used">Most used</option><option value="updated">Recent</option><option value="star">Favorites</option></select></div>
       <div class="list" id="list"></div>
     </section>
     <section class="right" id="editor"></section>
   </div>
-  <script src="db.js"></script>
+  <script src="ui.js"></script><script src="db.js"></script>
   <script src="prompt-logic.js"></script>
   <script src="prompts.js"></script>
 </body>

@@ -40,7 +40,7 @@
       const hay = [p.title || "", p.body || "", (p.tags || []).join(" ")].join("\n").toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
-    out.sort((a, b) => (b.useCount || 0) - (a.useCount || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+    out.sort((a, b) => Number(!!b.favorite)-Number(!!a.favorite) || (b.useCount || 0) - (a.useCount || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
     return out;
   }
 

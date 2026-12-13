@@ -17,8 +17,13 @@ textarea,input[type=text]{width:100%;font:13px/1.5 monospace;box-sizing:border-b
 button{cursor:pointer;font-weight:500}button:hover{border-color:var(--accent)}button:disabled{opacity:.5}
 #status{position:fixed;bottom:0;left:0;right:0;text-align:center;padding:16px;background:var(--ink);color:var(--bg)}
 #status:empty{display:none}.danger{color:var(--accent)}details{margin-top:16px}summary{cursor:pointer}
-</style></head>
-<body><header><img src="icons/icon32.png" alt=""><h1>Settings</h1><a href="archive.html">Open archive</a></header>
+</style><link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="settings.css"></head>
+<body><header><img src="icons/icon32.png" alt=""><h1>Settings</h1><a id="open" href="archive.html">Open archive</a><button hidden id="close">Close</button></header>
+<nav></nav><main><section id="general"><h2>General</h2>
+<label>Theme<select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+<label>Message text size<input id="size" type="range" min="13" max="22"><output id="px"></output></label>
+<p id="sample">Your chats stay in this browser profile.</p>
+<h3>Keyboard shortcuts</h3><p>Ctrl / ⌘ K opens commands in the archive.<br>Press / to search and ↑ or ↓ to browse chats.<br>Alt Shift P opens prompts on supported sites.</p></section>
 <section id="import"><h2>Import and backup</h2>
 <p>Choose a ChatGPT or Claude export (.json or .zip), or restore an Anamne backup. Existing records take priority.</p>
 <div class="row"><input hidden type="file" id="file" accept=".json,.zip"><button id="choose">Import or restore</button><button id="backup">Create backup</button><button hidden id="cancel">Cancel</button></div>
@@ -40,9 +45,13 @@ button{cursor:pointer;font-weight:500}button:hover{border-color:var(--accent)}bu
 <label>Markdown template<textarea id="template" rows="5"></textarea></label>
 <button id="layout">Apply layout</button></details>
 <p>Write personal notes below the comment at the end of each file. Anamne stops if it finds edits above that comment.</p></section>
-<section><h2>Semantic search</h2>
+<section id="search"><h2>Semantic search</h2>
+<p>Find related terms in your chats. Enable semantic search in the archive filters after installing a model.</p>
+<button id="download">Download English model (8.2 MiB)</button>
+<p>Downloads 50,000 <a href="https://github.com/stanfordnlp/GloVe" target="_blank" rel="noreferrer">Stanford GloVe</a> word vectors from getanamne.com. Searches run on your device.</p><details><summary>Use another model</summary>
 <p>Optional. Load a local fastText .vec or GloVe .txt file, optionally gzipped. Anamne stores the file locally and uses the first 50,000 word vectors. Choose a model in your search language.</p>
-<input id="model" type="file" accept=".txt,.vec,.gz" hidden><div class="row"><button id="chooseModel">Choose model</button><button id="removeModel">Remove model</button></div><p id="modelState"></p></section>
-<section><h2>Local storage</h2><p id="usage"></p><div class="row"><button id="clean">Remove unused images</button><button id="clear" class="danger">Delete all conversations</button></div></section>
+<input id="model" type="file" accept=".txt,.vec,.gz" hidden><div class="row"><button id="chooseModel">Choose model</button></div></details><p id="modelState"></p><button id="removeModel">Remove model</button></section>
+<section id="storage"><h2>Local storage</h2><div id="bar"></div><p id="sizes"></p><p id="usage"></p><div class="row"><button id="clean">Remove unused images</button></div><div class="remove"><p>Deletion removes the chats and their saved messages from this profile. Make a backup first.</p><button id="clear" class="danger">Delete all conversations</button></div></section>
+<section id="about"><h2>About &amp; support</h2><p id="version"></p><button id="reportBtn">Report a problem</button><div id="report"></div></section></main>
 <div role="status" id="status"></div>
-<script src="db.js"></script><script src="parsers.js"></script><script src="obsidian.js"></script><script src="zip.js"></script><script src="transfer.js"></script><script src="settings.js"></script></body></html>
+<script src="ui.js"></script><script src="db.js"></script><script src="parsers.js"></script><script src="obsidian.js"></script><script src="zip.js"></script><script src="transfer.js"></script><script src="settings.js"></script></body></html>

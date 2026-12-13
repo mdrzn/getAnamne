@@ -40,10 +40,13 @@ async function refresh() {
   $("syncState").textContent=lastSync||"";
   const dir=await AnamneDB.kvGet("backup_dir");
   $("stop").hidden=!dir;
-  $("scheduled").textContent=dir ? "Daily copies in "+dir.name+". "+(lastBackup||"Keep Chrome running. Old backups are kept.") : "";
+  const alarm=await chrome.alarms.get("maintenance");
+  $("scheduled").textContent=dir ? "Daily copies in "+dir.name+". "+(lastBackup||"Keep Chrome running. Old backups are kept.")+(alarm?" Next attempt at "+new Date(alarm.scheduledTime).toLocaleString():"") : "";
   const model=await AnamneDB.kvGet("wordModel");
   $("modelState").textContent=model ? model.name+" · "+mb(model.size) : "";
   $("removeModel").hidden=!model;
+  if(location.hash!=="#storage")return;
+  await showSizes(model?.size||0);
   const {usage}=await navigator.storage.estimate();
   $("usage").textContent=(await AnamneDB.countConversations())+" conversations · "+(await AnamneDB.getAllAssetIds()).length+" images · "+mb(usage)+" used";
 }
@@ -112,9 +115,9 @@ action("layout",async ()=>{
 action("chooseModel",()=>$("model").click());
 action("model",async ()=>{
   if (!$("model").files.length) return;
-  await AnamneDB.kvSet("wordModel",$("model").files[0]); await refresh(); say("Reopen the archive to use this model.");
+  await AnamneDB.kvSet("wordModel",$("model").files[0]); await refresh(); say("Model installed.");
 },"onchange");
-action("removeModel",async ()=>{await AnamneDB.kvDel("wordModel"); await refresh(); say("Reopen the archive to unload the model.");});
+action("removeModel",async ()=>{await AnamneDB.kvDel("wordModel"); await refresh(); say("Model removed.");});
 action("clean",async ()=>{const n=await AnamneDB.pruneAssets(); await refresh(); say(n+" unused images removed");});
 action("clear",async ()=>{
   if (prompt("Type DELETE to remove every conversation, saved message and captured image from this browser. Backups and Obsidian files are kept.")!=="DELETE") return;
@@ -122,4 +125,128 @@ action("clear",async ()=>{
   chrome.runtime.sendMessage({action:"refreshBadge"}).catch(()=>{});
   await refresh(); say("Conversations removed");
 });
-refresh().catch(e=>say(e.message));
+
+
+// "Report a problem": a short, fixed-choice report sent to the developer only when
+// the user clicks Send. No conversation content and no request log is included.
+const REPORT_URL = "https://getanamne.com/report.php";
+const REPORT_SITES = { ChatGPT: "chatgpt", Claude: "claude", Gemini: "gemini", Perplexity: "perplexity", Grok: "grok", DeepSeek: "deepseek", "All sites": null };
+const REPORT_PROBLEMS = ["Conversations aren't saved", "Some messages are missing", "Images aren't saved", "Obsidian sync doesn't work", "Something else"];
+
+function browserLabel() {
+  const ua = navigator.userAgent;
+  const m = ua.match(/(Edg|OPR|Chrome)\/(\d+)/);
+  const name = m ? { Edg: "Edge", OPR: "Opera", Chrome: "Chrome" }[m[1]] + " " + m[2] : "Unknown browser";
+  const os = /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /CrOS/.test(ua) ? "ChromeOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? name + " · " + os : name;
+}
+
+function renderReport(list) {
+  const lastSaved = (site) => {
+    const key = REPORT_SITES[site];
+    const ts = list.reduce((max,c)=>!key||c.platform===key?Math.max(max,c.capturedAt||0):max,0);
+    return ts ? new Date(ts).toISOString().slice(0, 10) : "never";
+  };
+  const opts = (xs) => xs.map((x) => `<option>${x}</option>`).join("");
+  $("report").innerHTML =
+
+    `<form class="report" id="reportForm">
+      <label>Site<select id="rSite">${opts(Object.keys(REPORT_SITES))}</select></label>
+      <label>Problem<select id="rProblem">${opts(REPORT_PROBLEMS)}</select></label>
+      <label>Details <span class="opt">(optional)</span><textarea id="rNote" maxlength="600" rows="3" placeholder="What did you expect, and what happened?"></textarea></label>
+      <label>Your email <span class="opt">(optional, if you'd like a reply)</span><input id="rEmail" type="email" maxlength="120"></label>
+      <div class="hint" id="rAlso"></div>
+      <button class="btn primary" id="rSend" type="submit">Send report</button>
+
+    </form>`;
+  const site = document.getElementById("rSite");
+  const also = () => {
+    document.getElementById("rAlso").textContent =
+      `Also sent: Anamne v${chrome.runtime.getManifest().version}, ${browserLabel()}, last save from ${site.value}: ${lastSaved(site.value)}. ` +
+      `Nothing from your conversations is included.`;
+  };
+  site.onchange = also;
+  also();
+  document.getElementById("reportForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const send = document.getElementById("rSend");
+    send.disabled = true;
+    say("Sending…");
+    try {
+      const resp = await fetch(REPORT_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          site: site.value,
+          problem: document.getElementById("rProblem").value,
+          note: document.getElementById("rNote").value,
+          email: document.getElementById("rEmail").value,
+          version: chrome.runtime.getManifest().version,
+          browser: browserLabel(),
+          lastSaved: lastSaved(site.value),
+        }),
+      });
+      if (resp.ok) {
+        say("");$("report").textContent="Report sent.";
+
+        return;
+      }
+      say(resp.status === 429 ? "Too many reports right now. Try again later." : "Couldn't send the report. Try again later.", "bad");
+    } catch (_) {
+      say("Couldn't send the report. Check your connection.", "bad");
+    }
+    send.disabled = false;
+  };
+
+}
+
+$("reportBtn").onclick=async()=>{renderReport(await AnamneDB.summaries());$("reportBtn").hidden=true;};
+async function showSizes(model){
+  const [chats,images]=await AnamneDB.storageSizes();
+  $("sizes").textContent="Estimated sizes · Chats "+mb(chats)+" · Images "+mb(images)+" · Model "+mb(model);
+  $("bar").replaceChildren();
+  for(const size of [chats,images,model]){
+    const segment=document.createElement("span");
+    segment.style.flexGrow=size;$("bar").append(segment);
+  }
+}
+action("download",async()=>{
+  say("Downloading English model…");
+  const res=await fetch("https://getanamne.com/assets/english-vectors.dat",{credentials:"omit",referrerPolicy:"no-referrer",redirect:"error"});
+  if(!res.ok)throw Error("Download failed. Try again later.");
+  const data=await res.arrayBuffer();
+  const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),n=>n.toString(16).padStart(2,"0")).join("");
+  if(sha!=="420568fe9b85387fadf2fcc6bdfc637fd30a3c8579ac756a47189baf8bfcc4ea")throw Error("File verification failed. Model unchanged.");
+  await AnamneDB.kvSet("wordModel",new File([data],"GloVe-English.txt.gz"));
+  await refresh();say("English model installed");
+});
+$("version").textContent="Anamne "+chrome.runtime.getManifest().version;
+if(window!==parent){
+  $("open").hidden=true;$("close").hidden=false;
+  $("close").onclick=()=>parent.document.querySelector("#prefs").close();
+}
+$("theme").value=localStorage.getItem("anamne-theme")||"system";
+$("theme").onchange=()=>{
+  const theme=$("theme").value;
+  localStorage.setItem("anamne-theme",theme);chrome.storage.local.set({theme});applyTheme();
+};
+$("size").value=localStorage.getItem("reader-size")||15;
+$("size").oninput=()=>{
+  $("px").textContent=$("size").value+" px";
+  localStorage.setItem("reader-size",$("size").value);applyTheme();
+};
+$("size").oninput();
+const sections=["general","capture","import","vault","search","storage","about"];
+for(const id of sections){
+  const a=document.createElement("a");a.href="#"+id;a.textContent=$(id).querySelector("h2").textContent;
+  document.querySelector("nav").append(a);
+}
+function navigate(){
+  const id=sections.includes(location.hash.slice(1))?location.hash.slice(1):"general";
+  for(const key of sections)$(key).hidden=key!==id;
+  for(const a of document.querySelectorAll("nav a"))a.setAttribute("aria-current",String(a.hash==="#"+id));
+  say("");scrollTo(0,0);
+  if(id==="storage")refresh().catch(e=>say(e.message));
+}
+onhashchange=navigate;navigate();
+if(location.hash!=="#storage")refresh().catch(e=>say(e.message));

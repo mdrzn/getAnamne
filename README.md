@@ -9,15 +9,15 @@ ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to O
 
 ![The Anamne archive: folders and platforms on the left, conversations in the middle, the open conversation on the right](docs/archive.png)
 
-## Version 1.6
+## Using Anamne
 
-Check the version in the popup. The Chrome Web Store may still distribute 1.2.6 during review. A separate unpacked installation has its own local database. Back up your original archive before changing installations. Reload an unpacked extension after replacing its files.
+Check the installed version in Settings → About & support. A separate unpacked installation has its own local database. Back up your original archive before changing installations. Reload an unpacked extension after replacing its files.
 
 - **Import** ChatGPT or Claude conversation exports in Settings. Use a ZIP or conversations.json. Anamne keeps the current ChatGPT branch under its original ID and imports alternate branches separately.
 - **Create backup** saves a readable ZIP with chats, captured images, folders, prompts and preferences. Restore merges by ID and keeps existing local records. The Markdown ZIP is for reading. Store backups privately. Models, permissions, schedules and vault links stay on the original device.
 - **Capture controls** include pause, site switches, optional images, recognized temporary chats and exclusions. Excluding a chat keeps the current copy. Delete it separately if needed. Settings shows the most recent attempted capture per site.
 - **Search** accepts quoted phrases and filters such as `from:me platform:claude after:2026-01-01`, `tag:work`, `language:python`, `has:image`, `has:code`, `from:ai` and `before:2026-02-01`. Use Search options to save a query. Mark individual messages with a star or add a note.
-- **Semantic ranking** is optional. Choose a local fastText .vec or GloVe .txt file (plain or gzip) in Settings and reopen the archive. The worker averages word vectors and ranks results by cosine similarity, using the first 50,000 entries. Quality depends on language and vocabulary. The model stays local.
+- **Semantic ranking** is optional. Open Settings → Semantic search. Download the optional English model or choose a local fastText .vec or GloVe .txt file (plain or gzip). Enable semantic search in the archive filters. The worker averages word vectors and ranks results by cosine similarity, using the first 50,000 entries. Quality depends on language and vocabulary. The model stays local.
 - **Vault settings** accept a folder pattern such as `{{platform}}/{{folder}}/{{year}}/{{month}}`, extra YAML lines and a Markdown template. Add personal notes below the generated comment. If the generated section has changed, move the edited file aside and retry. After upgrading, old files may need this check once.
 - **Daily tasks** use Chrome alarms when the browser runs and folder permissions are available. Backups and sync are optional. Older backups remain until you delete them. Local expiration is off by default. Enabling it includes favorites and old imports.
 
@@ -31,8 +31,10 @@ Check the version in the popup. The Chrome Web Store may still distribute 1.2.6 
 - **Images:** pictures generated in ChatGPT and Gemini, and the ones you uploaded, are stored with the conversation and written next to the note.
 - **Export all:** every conversation as Markdown, with its images, in one `.zip`. Single conversations export as `.md`.
 - **Prompt library:** save prompts with `{{variables}}` and insert them from a button on the chat sites; Anamne asks for the values first.
-- **Report a problem** from the popup: pick the site and what's wrong, add a note if you like, and it reaches the developer. Nothing from your conversations is sent.
-- **Light and dark theme.**
+- **Report a problem** in Settings → About & support. Pick the site and what's wrong, add a note if you like, and it reaches the developer. Nothing from your conversations is sent.
+- **Reading mode** with adjustable text size and system, light or dark themes.
+- **Keyboard shortcuts** include Ctrl/⌘ K for archive commands, / for search and Alt Shift P for the in-page prompt picker. Shift-click selects a range.
+- **Prompts** support favorites, duplication, variable previews and copying.
 
 ### Search
 
@@ -68,7 +70,7 @@ When new conversations haven't been written to the vault yet, the popup says how
 
 ### The popup
 
-<p><img src="docs/popup.png" width="400" alt="The popup: a search box, a bar with conversations per site, the 5 latest conversations, and links to Obsidian, prompts and Report a problem"></p>
+<p><img src="docs/popup.png" width="400" alt="The popup: a search box, a bar with conversations per site, the 5 latest conversations, and links to Obsidian, prompts and settings"></p>
 
 Search all your conversations as you type and press Enter to open the result in the archive. The bar shows how many conversations you have per site; click a site to open the archive filtered to it.
 
@@ -77,6 +79,10 @@ Search all your conversations as you type and press Enter to open the result in 
 ![Prompt library](docs/prompts.png)
 
 Prompts with `{{variables}}`, searchable, with a use count. Import and export as JSON.
+
+### Capture settings
+
+![Site switches and capture preferences](docs/settings.png)
 
 ### Dark theme
 
@@ -127,9 +133,12 @@ The extension makes these network requests:
 | Claude conversations | `claude.ai`, with your existing session | when you open a Claude conversation, and shortly after each reply |
 | Gemini, ChatGPT, DeepSeek and Grok conversations | the same site, with your existing session | shortly after each reply |
 | Perplexity threads | `perplexity.ai`, with your existing session | shortly after each reply in a thread the page has loaded |
+| Optional English model | `getanamne.com/assets/english-vectors.dat` | only when you click Download English model. The extension verifies its SHA-256 before saving. |
 | Problem report | `getanamne.com/report.php`, forwarded to the developer on Telegram | only when you fill in **Report a problem** and click Send |
 
 Everything else it reads is traffic the chat site's own page already made. These requests ask the site for the same conversation data its own page requests when you open a chat, using the login the page already has. The extension does not send archive contents to the developer.
+
+The English download contains 50,000 entries from the [Stanford GloVe](https://github.com/stanfordnlp/GloVe) Wikipedia and Gigaword 50-dimensional dataset (PDDL), distributed through [gensim-data](https://github.com/piskvorky/gensim-data). Queries run in a local worker.
 
 ## Limitations
 
@@ -162,7 +171,7 @@ To add a site:
 
 ## Contribute
 
-Bug reports and pull requests are welcome. For capture bugs, include the site, what you expected to see and the status shown in Settings, with private details removed. If you don't use GitHub, **Report a problem** in the popup reaches me too. Keep pull requests focused, and add or update a test when you change parsing.
+Bug reports and pull requests are welcome. For capture bugs, include the site, what you expected to see and the status shown in Settings, with private details removed. If you don't use GitHub, **Report a problem** in Settings → About & support reaches me too. Keep pull requests focused, and add or update a test when you change parsing.
 
 ## Credits
 

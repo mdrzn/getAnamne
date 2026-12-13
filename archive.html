@@ -198,38 +198,46 @@
     .reader .who{flex-wrap:wrap}
   </style>
   <script src="theme.js"></script>
-</head>
+<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="archive.css"></head>
 <body>
   <header>
     <img src="icons/icon128.png" alt="" />
     <h1>Anamne</h1>
-    <a href="settings.html#import" style="color:var(--ink)">Import &amp; settings</a>
+    <button id="panel"></button><button id="reading"></button><button id="openCommands">Commands <kbd>Ctrl K</kbd></button><button id="settings"></button>
     <button hidden id="cancelExport">Cancel</button>
     <button class="outline" id="exportAll" title="Download every conversation as Markdown in a .zip"></button>
     <button class="icon" id="themebtn" type="button" aria-label="Toggle dark mode"></button>
   </header>
   <div class="layout">
     <aside class="sidebar">
-      <div class="search" id="searchwrap"><input type="search" id="search" placeholder="Search" autocomplete="off" /><kbd>/</kbd></div>
-      <details><summary>Search options</summary>
-        <p>Use "exact phrase", platform:claude, tag:work, from:me, from:ai, has:image, has:code, language:python, after:2026-01-01 or before:2026-02-01.</p>
-        <label><input id="semantic" type="checkbox"> Semantic search</label>
-        <p><button id="saveQuery">Save search</button></p><div id="queries"></div>
+      <div class="search" id="searchwrap"><input type="search" id="search" placeholder="Search" autocomplete="off" /><button id="filters"></button></div>
+      <details><summary>Saved searches</summary><button id="saveQuery">Save current search</button><div id="queries"></div>
       </details><div role="status" id="searchStatus"></div>
-      <button id="savedOnly" aria-pressed="false">★ Saved messages</button>
+      <button id="recent">Recent</button><button id="savedOnly" aria-pressed="false">★ Saved messages</button>
       <div id="views"></div>
       <div class="sec">Sites</div>
       <div id="platforms"></div>
       <div class="sec">Folders <button class="tiny" id="newFolder" title="New folder"></button></div>
       <div id="folders"></div>
       <div id="tagsec"><div class="sec">Tags</div><div class="tags" id="tags"></div></div>
-    </aside>
+    <small id="hint" hidden>Drag chats into folders. <button id="dismiss">Got it</button></small>
+<div class="sidefoot"><a href="prompts.html">Prompts</a><a href="#settings/import">Import &amp; backup</a></div></aside>
     <section class="list" id="list"></section>
-    <section class="reader" id="reader"></section>
+    <section class="reader" id="reader"></section><button hidden id="jump"></button>
   </div>
-  <div id="lightbox"><img alt="" /></div>
+  <dialog id="prefs"><iframe title="Settings"></iframe></dialog>
+<dialog id="commands"><input id="commandText" aria-label="Commands" placeholder="Find a conversation or run a command"><div id="results"></div></dialog>
+<dialog id="filterDialog"><form id="filterForm" method="dialog"><h3>Search filters</h3>
+<label>Assistant<select name="platform"><option value="">All</option><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option><option value="perplexity">Perplexity</option><option value="grok">Grok</option><option value="deepseek">DeepSeek</option></select></label>
+<label>Messages<select name="from"><option value="">Everyone</option><option value="me">Me</option><option value="ai">Assistant</option></select></label>
+<label>Starting on<input type="date" name="after"></label><label>Before<input type="date" name="before"></label>
+<label><input name="has" value="image" type="checkbox">Contains images</label><label><input name="has" value="code" type="checkbox">Contains code</label>
+<label><input id="semantic" type="checkbox">Semantic search</label><small>Use quotes for an exact phrase. Try tag:work or language:python.</small>
+<div><button class="outline">Apply</button> <button type="reset">Clear filters</button> <button type="button" id="cancelFilters">Cancel</button></div>
+</form></dialog>
+<div id="lightbox"><img alt="" /></div>
   <script src="config.js"></script>
-  <script src="db.js"></script>
+  <script src="ui.js"></script><script src="db.js"></script>
   <script src="parsers.js"></script>
   <script src="archive-logic.js"></script>
   <script src="md.js"></script>
@@ -237,6 +245,6 @@
   <script src="zip.js"></script>
   <script src="transfer.js"></script>
   <script src="search.js"></script>
-  <script src="archive.js"></script>
+  <script src="archive-tools.js"></script><script src="archive.js"></script>
 </body>
 </html>

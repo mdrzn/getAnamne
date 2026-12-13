@@ -34,6 +34,7 @@ async function seedIfFirstRun() {
 
 async function load() {
   state.prompts = await AnamneDB.getAllPrompts();
+  if(!state.selectedId)state.selectedId=PromptLogic.filterPrompts(state.prompts,"")[0]?.id;
   renderList();
   if (state.editing) return; // keep editor open mid-edit
   const sel = state.prompts.find((p) => p.id === state.selectedId);
@@ -41,7 +42,9 @@ async function load() {
 }
 
 function renderList() {
-  const list = PromptLogic.filterPrompts(state.prompts, state.query);
+  let list = PromptLogic.filterPrompts(state.prompts, state.query);
+  if($("sort").value==="updated")list.sort((a,b)=>b.updatedAt-a.updatedAt);
+  if($("sort").value==="star")list=list.filter(p=>p.favorite);
   const el = $("list");
   if (!list.length) {
     el.innerHTML = `<div class="empty">${state.prompts.length ? "No matches." : "No prompts yet.<br>Click <b>+ New prompt</b> to create one."}</div>`;
@@ -51,13 +54,17 @@ function renderList() {
     .map((p) => {
       const vars = PromptLogic.extractVariables(p.body);
       const tags = (p.tags || []).map((t) => `<span class="tag">#${esc(t)}</span>`).join("");
-      return `<div class="item ${state.selectedId === p.id ? "sel" : ""}" data-id="${esc(p.id)}">
-        <div class="t">${esc(p.title || "Untitled")}</div>
+      return `<div tabindex="0" role="button" class="item ${state.selectedId === p.id ? "sel" : ""}" data-id="${esc(p.id)}">
+        <div class="t">${p.favorite?"★ ":""}${esc(p.title || "Untitled")}</div>
         <div class="b">${esc(p.body)}</div>
         <div class="m">${tags}${vars.length ? `<span class="vbadge">${vars.length} var${vars.length > 1 ? "s" : ""}</span>` : ""}${p.useCount ? `<span class="vbadge" style="color:var(--faint)">used ${p.useCount}×</span>` : ""}</div>
       </div>`;
     })
     .join("");
+  for(const row of el.querySelectorAll(".item")){
+    const p=list.find(x=>x.id===row.dataset.id);
+    row.oncontextmenu=e=>UI.menu(row,[[p.favorite?"Remove favorite":"Favorite",()=>favorite(p)],["Duplicate",()=>duplicate(p)],["Edit",()=>renderForm(p)]],e);
+  }
   el.querySelectorAll(".item").forEach((row) =>
     row.addEventListener("click", () => {
       state.selectedId = row.dataset.id;
@@ -73,18 +80,42 @@ function renderEmpty() {
     Use <b>{{variables}}</b> in the body — Anamne will ask you to fill them in when you insert the prompt into a chat.</div>`;
 }
 
+$("sort").onchange=renderList;
+async function favorite(p){
+  const current=await AnamneDB.getPrompt(p.id);
+  if(current)await AnamneDB.putPrompt({...current,favorite:!current.favorite});
+  await load();
+}
+async function duplicate(p){
+  const id=crypto.randomUUID();
+  await AnamneDB.putPrompt({...p,id,title:(p.title||"Untitled")+" copy",createdAt:Date.now(),updatedAt:Date.now(),useCount:0});
+  state.selectedId=id;state.editing=null;await load();
+}
 function renderView(p) {
   if (!p) return renderEmpty();
   const vars = PromptLogic.extractVariables(p.body);
   $("editor").innerHTML = `
+    <button class="btn s" id="favorite" aria-pressed="${!!p.favorite}"></button>
     <h2>${esc(p.title || "Untitled")}</h2>
-    <div class="sub">${(p.tags || []).length ? (p.tags || []).map((t) => "#" + esc(t)).join(" ") : "no tags"}${p.useCount ? " · used " + p.useCount + "×" : ""}</div>
-    <div class="field"><textarea readonly>${esc(p.body)}</textarea>
-      ${vars.length ? `<div class="varchips">${vars.map((v) => `<span class="varchip">{{${esc(v)}}}</span>`).join("")}</div>` : `<div class="hint">No variables — inserts as-is.</div>`}
-    </div>
-    <div class="rowbtns"><button class="btn p" id="edit">Edit</button><button class="btn s" id="dup">Duplicate</button><span class="sp"></span><button class="btn d" id="del">Delete</button></div>`;
+    <div class="sub">${(p.tags||[]).map(t=>"#"+esc(t)).join(" ")}</div>
+    <div id="variables">${vars.map(v=>`<label>${esc(v)}<input class="field-input" placeholder="{{${esc(v)}}}"></label>`).join("")}</div>
+    <div class="field"><textarea id="preview" aria-label="Prompt preview" readonly></textarea></div>
+    <div class="rowbtns"><button class="btn p" id="copy">Copy prompt</button><button class="btn s" id="edit">Edit</button><button class="btn s" id="dup">Duplicate</button><span class="sp"></span><button class="btn d" id="del">Delete</button></div>
+    <p class="hint">Press Alt Shift P in a supported chat to insert a prompt.</p>`;
+  UI.label($("favorite"),"star",p.favorite?"Remove favorite":"Favorite").onclick=()=>favorite(p);
+  const fields=[...$("variables").querySelectorAll("input")];
+  $("variables").oninput=()=>{
+    $("preview").value=PromptLogic.applyVariables(p.body,Object.fromEntries(vars.map((v,i)=>[v,fields[i].value||"{{"+v+"}}"])));
+    $("copy").textContent="Copy prompt";
+  };
+  $("variables").oninput();
+  $("copy").onclick=async()=>{
+    await navigator.clipboard.writeText($("preview").value);
+    $("copy").textContent="Copied";await AnamneDB.recordPromptUse(p.id);
+    state.prompts=await AnamneDB.getAllPrompts();renderList();
+  };
   $("edit").onclick = () => renderForm(p);
-  $("dup").onclick = () => renderForm({ title: (p.title || "Untitled") + " copy", body: p.body, tags: p.tags || [] });
+  $("dup").onclick = () => duplicate(p);
   $("del").onclick = async () => {
     if (!confirm(`Delete prompt "${p.title || "Untitled"}"?`)) return;
     await AnamneDB.deletePrompt(p.id);
@@ -127,7 +158,7 @@ function renderForm(p) {
       title: title || "Untitled",
       body: bodyVal,
       tags,
-      useCount: editing.useCount || 0,
+      favorite:!!editing.favorite,useCount: editing.useCount || 0,
       createdAt: editing.createdAt || Date.now(),
       updatedAt: Date.now(),
     };

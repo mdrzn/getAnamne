@@ -136,6 +136,7 @@
       <div class="list"></div>`;
     panel.querySelector(".x").onclick = closePanel;
     const search = panel.querySelector(".search");
+    search.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();e.stopPropagation();panel.querySelector(".item")?.click()}};
     search.oninput = (e) => { const v = e.target.value; renderList(v); panel.querySelector(".search").focus(); };
     if (query) search.setSelectionRange(query.length, query.length);
     const listEl = panel.querySelector(".list");
@@ -149,7 +150,7 @@
       .map((p) => {
         const vars = PromptLogic.extractVariables(p.body);
         return `<div class="item" data-id="${esc(p.id)}">
-          <div class="t">${esc(p.title || "Untitled")}</div>
+          <div class="t">${p.favorite?"★ ":""}${esc(p.title || "Untitled")}</div>
           <div class="b">${esc(p.body)}</div>
           ${vars.length ? `<div class="v">${vars.length} variable${vars.length > 1 ? "s" : ""}</div>` : ""}
         </div>`;
@@ -193,5 +194,6 @@
   }
 
   fab.addEventListener("click", () => (panel.classList.contains("open") ? closePanel() : openPanel()));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePanel(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePanel();
+    if(e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code==="KeyP" && !e.repeat){e.preventDefault();fab.click()} });
 })();
