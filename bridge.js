@@ -2,7 +2,20 @@
 // to the extension service worker (the page context can't call chrome.* APIs).
 (function () {
   "use strict";
+  const site=({"chatgpt.com":"chatgpt","chat.openai.com":"chatgpt","claude.ai":"claude","gemini.google.com":"gemini","perplexity.ai":"perplexity","grok.com":"grok","chat.deepseek.com":"deepseek"})[location.hostname.replace(/^www\./,"")];
+  let disabled=false,until=0,temporary=true;
+  const paused=()=>disabled || until>Date.now() || temporary && location.search.includes("temporary-chat=true");
+  async function policy() {
+    const {settings={},pause=0}=await chrome.storage.local.get(["settings","pause"]);
+    disabled=settings.disabled?.includes(site) || false;
+    temporary=settings.temporary!==false;
+    until=pause;
+    window.postMessage({source:"ANAMNE_POLICY",disabled,until,temporary},location.origin);
+  }
+  policy();
+  chrome.storage.onChanged.addListener(changes=>{if(changes.settings || changes.pause) policy();});
   const forward = (payload) => {
+    if (paused()) return;
     try {
       chrome.runtime.sendMessage({ from: "cam", payload });
     } catch (_) {
@@ -29,6 +42,7 @@
     let org = null, lastPath = null, lastAt = 0, lastId = null;
     const timers = [];
     async function fetchNow() {
+      if (paused()) return;
       const id = P.claudeChatId(location.pathname);
       const o = P.claudeOrgFromCookie(document.cookie) || org;
       if (!id || !o) return;

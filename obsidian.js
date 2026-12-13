@@ -1,203 +1,151 @@
-// Obsidian sync layer (runs in the popup document — the File System Access API
-// needs a window + user gesture, which the service worker can't provide).
-//
-// - The granted vault directory handle is persisted in IndexedDB via the shared
-//   db.js kv store (chrome.storage can't hold FileSystemHandles). It survives
-//   across sessions; permission may need re-granting, which we do on the sync
-//   button's user gesture.
-// - A sync index in chrome.storage.local tracks, per conversation id, the last
-//   written filename + the capturedAt it reflects, so we can (a) skip unchanged
-//   conversations and (b) overwrite-in-place / rename instead of duplicating.
-"use strict";
+// Vault handles stay in IndexedDB. A lock serializes changes across extension pages.
 (function (root) {
-  const ROOT_DIR = "AI Conversations";
-  const VAULT_KEY = "vault_dir";
-  const SYNC_KEY = "cam_synced";
-
-  // Vault handle lives in the shared IndexedDB kv store (db.js / AnamneDB).
-  const idbGet = (key) => AnamneDB.kvGet(key);
-  const idbSet = (key, val) => AnamneDB.kvSet(key, val);
-  const idbDel = (key) => AnamneDB.kvDel(key);
-
-  // --- sync index (chrome.storage.local) ---
-  async function getSyncIndex() {
-    const s = await chrome.storage.local.get(SYNC_KEY);
-    return s[SYNC_KEY] || {};
-  }
-  async function setSyncRecord(id, rec) {
-    const idx = await getSyncIndex();
-    idx[id] = rec;
-    await chrome.storage.local.set({ [SYNC_KEY]: idx });
-  }
-
-  // A conversation needs (re)syncing if we've never written it or it has been
-  // recaptured since we last wrote it.
-  // Export fingerprint: a fresh UUID is stamped on the conversation whenever
-  // anything that affects the exported note changes — capture, tag edits, image
-  // references, and when image bytes finish downloading. Legacy records predate it,
-  // so fall back to capturedAt; old sync records lack the field entirely, which
-  // forces exactly one corrective re-export.
-  function exportVersionOf(conv) {
-    return conv.exportVersion || ("legacy:" + (conv.capturedAt == null ? "0" : conv.capturedAt));
-  }
-  function isSynced(idx, conv) {
-    const rec = idx[conv.id];
-    return !!rec && rec.exportVersion === exportVersionOf(conv);
-  }
-
-  // --- vault handle ---
-  function supported() {
-    return typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
-  }
-  async function getVaultHandle() {
-    return idbGet(VAULT_KEY);
-  }
+  "use strict";
+  const getVaultHandle = () => AnamneDB.kvGet("vault_dir");
+  const supported = () => typeof window.showDirectoryPicker === "function";
+  const hasPermission = async h => await h.queryPermission({mode:"readwrite"}) === "granted";
+  const ensurePermission = async h => await hasPermission(h) || await h.requestPermission({mode:"readwrite"}) === "granted";
+  const lock = fn => navigator.locks.request("anamne-vault",fn);
+  const marker = "\n<!-- Anamne: personal notes below -->\n";
+  const digest = async text => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),v=>v.toString(16).padStart(2,"0")).join("");
   async function pickVaultFolder() {
-    const handle = await window.showDirectoryPicker({ mode: "readwrite" });
-    await idbSet(VAULT_KEY, handle);
-    return handle;
+    const handle = await window.showDirectoryPicker({mode:"readwrite"});
+    return lock(async () => {
+      const old = await getVaultHandle();
+      if (!old || !await old.isSameEntry(handle)) await AnamneDB.kvDel("vaultIndex");
+      await AnamneDB.kvSet("vault_dir",handle);
+      return handle;
+    });
   }
-  async function forgetVault() {
-    await idbDel(VAULT_KEY);
+  const forgetVault = () => lock(async () => {
+    await AnamneDB.kvDel("vault_dir");
+    await AnamneDB.kvDel("vaultIndex");
+  });
+  async function getSyncIndex() {
+    const idx = await AnamneDB.kvGet("vaultIndex") || {};
+    const {layout=""} = await chrome.storage.local.get("layout");
+    return {records:idx,layout};
   }
-  // Returns true if we hold readwrite permission (requesting it if needed —
-  // must be called from within a user gesture for the request path to work).
-  async function ensurePermission(handle) {
-    const opts = { mode: "readwrite" };
-    if ((await handle.queryPermission(opts)) === "granted") return true;
-    return (await handle.requestPermission(opts)) === "granted";
+  function isSynced(idx,c) {
+    const rec = idx.records[c.id];
+    return !!rec && !!c.exportVersion && rec.version===c.exportVersion && rec.layout===idx.layout;
   }
-  // Read-only permission check (no prompt) — used to decide whether auto-sync can
-  // run silently on popup open (without triggering a permission prompt).
-  async function hasPermission(handle) {
-    return (await handle.queryPermission({ mode: "readwrite" })) === "granted";
+  async function directory(base,parts,create=true) {
+    for (const name of parts) base = await base.getDirectoryHandle(name,{create});
+    return base;
   }
-
-  // --- writing ---
-  async function writeConversation(handle, conv) {
-    const root = await handle.getDirectoryHandle(ROOT_DIR, { create: true });
-    const folderName = root && CAMParsers.platformFolder(conv.platform);
-    const sub = await root.getDirectoryHandle(folderName, { create: true });
-    const filename = CAMParsers.vaultFilename(conv);
-
-    // If the title changed since last sync the filename changes too — remove the
-    // stale file so the vault stays clean and idempotent.
-    const idx = await getSyncIndex();
-    const prev = idx[conv.id];
-    if (prev && prev.filename && prev.filename !== filename) {
+  async function read(dir,name) {
+    try { return await (await dir.getFileHandle(name)).getFile(); }
+    catch (e) { if (e.name!=="NotFoundError") throw e; return null; }
+  }
+  async function write(dir,name,data) {
+    const file = await dir.getFileHandle(name,{create:true});
+    const stream = await file.createWritable();
+    try { await stream.write(data); await stream.close(); }
+    catch(e) { await stream.abort().catch(()=>{}); throw e; }
+  }
+  function noteParts(text) {
+    const at = text.indexOf(marker);
+    return at < 0 ? [text,""] : [text.slice(0,at),text.slice(at+marker.length)];
+  }
+  const conflict = path => Error("Existing edits preserved. Move or rename the note before retrying: "+path);
+  async function writeConversation(handle,c,idx,folders) {
+    const settings = idx.layout ? JSON.parse(idx.layout) : {};
+    const base = await directory(handle,["AI Conversations"]);
+    const prev = idx.records[c.id];
+    const date = CAMParsers.isoDate(CAMParsers.earliestTime(c)) || "unknown";
+    const tree = [], seen = new Set();
+    let folder = folders.get(c.folderId);
+    while (folder && !seen.has(folder.id)) {
+      tree.unshift(CAMParsers.sanitizeName(folder.name)); seen.add(folder.id);
+      folder = folders.get(folder.parentId);
+    }
+    const values = {title:c.title,year:date.slice(0,4),month:date.slice(5,7),date,
+      platform:CAMParsers.assistantName(c.platform),folder:tree.at(-1)||"Unfiled",id:CAMParsers.shortId(c)};
+    const parts = (settings.path || "{{platform}}").split("/").filter(Boolean).flatMap(segment =>
+      segment==="{{folder}}" && tree.length ? tree : [CAMParsers.sanitizeName(segment.replace(/{{(\w+)}}/g,(_,k)=>values[k]||k))]);
+    if (parts.some(x=>/^\.+$/.test(x)) || parts.length>40) throw Error("Invalid vault path");
+    const filename = CAMParsers.vaultFilename(c);
+    const path = [...parts,filename].join("/");
+    const dir = await directory(base,parts);
+    let oldDir, oldName, previousText, personal = "";
+    if (prev) {
+      const segments = prev.path.split("/");
+      oldName = segments.pop();
       try {
-        await sub.removeEntry(prev.filename);
-      } catch (_) {
-        /* old file already gone / moved by user — fine */
+        oldDir = await directory(base,segments,false);
+        const old = await read(oldDir,oldName);
+        if (old) {
+          previousText = await old.text();
+          const [generated,notes] = noteParts(previousText);
+          if (await digest(generated)!==prev.hash) throw conflict(prev.path);
+          personal = notes;
+        }
+      } catch(e) { if (e.name!=="NotFoundError") throw e; }
+    }
+    const original = CAMParsers.toObsidianMarkdown(c);
+    const end = original.indexOf("\n---\n",4)+5;
+    const generate = (settings.template || "{{frontmatter}}\n{{body}}").replace(/{{(\w+)}}/g,(_,k)=>{
+      if (k==="frontmatter") return original.slice(0,end).replace(/\n---\n$/,()=> (settings.fields ? "\n"+settings.fields : "")+"\n---\n");
+      if (k==="body") return original.slice(end).trimStart();
+      return Object.hasOwn(values,k) ? values[k] : "";
+    });
+    let text = generate.replaceAll("](<../_attachments/","](<"+"../".repeat(parts.length)+"_attachments/");
+    if (c.related?.length) {
+      const links = [];
+      for (const id of c.related) {
+        const other = await AnamneDB.getConversation(id);
+        if (other) links.push("[["+CAMParsers.vaultFilename(other).slice(0,-3)+"]]");
       }
+      if (links.length) text+="\n## Related\n\n"+links.join("\n")+"\n";
     }
-
-    const md = CAMParsers.toObsidianMarkdown(conv); // images are embedded inline per turn
-    const fileHandle = await sub.getFileHandle(filename, { create: true });
-    const writable = await fileHandle.createWritable();
-    await writable.write(md);
-    await writable.close();
-
-    // Write captured image bytes alongside the note, under
-    // <root>/_attachments/<shortId>/, matching the embeds in the Markdown.
-    // A genuine filesystem write failure must leave the conversation PENDING so the
-    // next sync retries — we must NOT record it as synced. (Bytes that simply aren't
-    // on this device don't throw; writeAssets skips them, which is correct.)
-    let assetsOk = true;
-    if (conv.images && conv.images.length) {
-      try { await writeAssets(root, conv); }
-      catch (_) { assetsOk = false; }
-    }
-
-    const path = `${ROOT_DIR}/${folderName}/${filename}`;
-    if (assetsOk) {
-      await setSyncRecord(conv.id, {
-        filename,
-        path,
-        exportVersion: exportVersionOf(conv),
-        capturedAt: conv.capturedAt || null,
-        syncedAt: Date.now(),
-      });
-    }
-    return { filename, path, pending: !assetsOk };
-  }
-
-  // Write a conversation's captured images into <root>/_attachments/<shortId>/,
-  // using the same vault names the Markdown embeds reference (assetVaultPaths).
-  async function writeAssets(root, conv) {
-    const paths = CAMParsers.assetVaultPaths(conv, conv.images);
-    if (!paths.length) return;
-    const sid = paths[0].dir.split("/")[1]; // dir = "_attachments/<shortId>"
-    const attRoot = await root.getDirectoryHandle("_attachments", { create: true });
-    const convDir = await attRoot.getDirectoryHandle(sid, { create: true });
-    for (const a of paths) {
+    if (text.includes(marker)) throw Error("Reserved personal notes marker in conversation");
+    const current = await read(dir,filename);
+    const before = current ? await current.text() : null;
+    if (before!==null && before!==text+marker+personal && before!==original &&
+        !(prev?.path===path && before===previousText)) throw conflict(path);
+    for (const a of CAMParsers.assetVaultPaths(c,c.images||[])) {
       const asset = await AnamneDB.getAsset(a.fileId);
-      if (!asset || !asset.bytes) continue; // not captured (e.g., synced from another device)
-      const fh = await convDir.getFileHandle(a.vaultName, { create: true });
-      const w = await fh.createWritable();
-      await w.write(asset.bytes);
-      await w.close();
+      if (!asset?.bytes) throw Error("Missing attachment: "+a.vaultName);
+      await write(await directory(base,a.dir.split("/")),a.vaultName,asset.bytes);
     }
+    if (before!==((await (await read(dir,filename))?.text()) ?? null)) throw conflict(path);
+    await write(dir,filename,text+marker+personal);
+    const rec = {path,version:c.exportVersion,hash:await digest(text),layout:idx.layout};
+    idx.records[c.id]=rec;
+    await AnamneDB.kvSet("vaultIndex",idx.records);
+    if (previousText!==undefined && prev.path!==path && oldDir) {
+      const old = await read(oldDir,oldName);
+      if (old && await old.text()===previousText && !await (await oldDir.getFileHandle(oldName)).isSameEntry(await dir.getFileHandle(filename))) await oldDir.removeEntry(oldName);
+    }
+    return {path:"AI Conversations/"+path};
   }
-
-  // Sync a single conversation. Throws on no-vault / denied-permission so the UI
-  // can surface a precise message.
-  async function syncOne(conv) {
-    if (!supported()) throw new Error("This browser doesn't support folder access.");
-    const handle = await getVaultHandle();
-    if (!handle) throw new Error("No vault folder chosen yet.");
-    if (!(await ensurePermission(handle)))
-      throw new Error("Permission to write the vault was denied.");
-    return writeConversation(handle, conv);
-  }
-
-  // Background auto-sync: write WITHOUT prompting. If the vault permission has
-  // lapsed (Chrome can reset it across sessions), throw a "needs-permission" error
-  // so the caller can ask the user to re-arm from a popup gesture. Skips if already
-  // synced at the current capturedAt.
-  async function syncOneSilent(conv) {
-    const handle = await getVaultHandle();
-    if (!handle) { const e = new Error("no-vault"); e.code = "no-vault"; throw e; }
-    if (!(await hasPermission(handle))) { const e = new Error("needs-permission"); e.code = "needs-permission"; throw e; }
-    const idx = await getSyncIndex();
-    if (isSynced(idx, conv)) return { skipped: true };
-    return writeConversation(handle, conv);
-  }
-
-  // Sync every conversation that's new or changed. Returns a summary.
-  async function syncAllNew(convs) {
-    if (!supported()) throw new Error("This browser doesn't support folder access.");
-    const handle = await getVaultHandle();
-    if (!handle) throw new Error("No vault folder chosen yet.");
-    if (!(await ensurePermission(handle)))
-      throw new Error("Permission to write the vault was denied.");
-
-    const idx = await getSyncIndex();
-    const pending = Object.values(convs).filter((c) => !isSynced(idx, c));
-    let written = 0;
-    const errors = [];
-    for (const conv of pending) {
-      try {
-        await writeConversation(handle, conv);
-        written++;
-      } catch (e) {
-        errors.push({ id: conv.id, message: String(e && e.message ? e.message : e) });
+  async function run(items,force,silent) {
+    const h = await getVaultHandle();
+    if (!h) throw Error("Connect an Obsidian folder first.");
+    if (!await (silent ? hasPermission(h) : ensurePermission(h))) throw Error("Grant folder access to sync.");
+    return lock(async () => {
+      const current = await getVaultHandle();
+      if (!current || !await current.isSameEntry(h)) throw Error("Folder changed. Retry sync.");
+      const idx = await getSyncIndex();
+      const folders = new Map((await AnamneDB.getAllFolders()).map(f=>[f.id,f]));
+      const result = {written:0,total:0,errors:[]};
+      for (const item of items) {
+        if (!force && isSynced(idx,item)) continue;
+        const c = await AnamneDB.getConversation(item.id);
+        if (!c) continue;
+        result.total++;
+        try { result.path=(await writeConversation(h,c,idx,folders)).path; result.written++; }
+        catch(e) { result.errors.push({id:c.id,message:e.message}); }
       }
-    }
-    return { written, total: pending.length, errors };
+      return result;
+    });
   }
-
-  root.Obsidian = {
-    supported,
-    getVaultHandle,
-    pickVaultFolder,
-    forgetVault,
-    getSyncIndex,
-    isSynced,
-    ensurePermission,
-    hasPermission,
-    syncOne,
-    syncOneSilent,
-    syncAllNew,
-  };
-})(typeof self !== "undefined" ? self : this);
+  async function syncOne(c) {
+    const r = await run([c],true,false);
+    if (!r.written) throw Error(r.errors[0]?.message || "Conversation removed");
+    return r;
+  }
+  root.Obsidian = {getVaultHandle,supported,hasPermission,ensurePermission,pickVaultFolder,forgetVault,
+    getSyncIndex,isSynced,syncOne,syncAllNew:(items,force=false,silent=false)=>run(items,force,silent)};
+})(self);

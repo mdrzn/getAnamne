@@ -111,6 +111,11 @@
   <header>
     <img src="icons/icon128.png" alt="" />
     <h1>Anamne</h1>
+    <select id="pause" aria-label="Capture" style="max-width:122px;background:var(--bg);color:var(--ink);border:0">
+      <option value="0">Recording</option><option value="15">Pause 15 min</option><option value="60">Pause 1 hour</option>
+      <option value="day">Until tomorrow</option><option value="paused" disabled>Paused</option>
+    </select>
+    <a href="settings.html" target="_blank" style="color:var(--muted)">Settings</a>
     <button class="iconbtn" id="themebtn" type="button" aria-label="Toggle dark mode"></button>
   </header>
   <main id="main"></main>

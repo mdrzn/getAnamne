@@ -58,6 +58,8 @@ async function load() {
     AnamneDB.getAllFolders(),
   ]);
   renderAll();
+  dirty=true;
+  if (state.query) requestSearch(true);
 }
 
 // The popup opens the archive with ?q=, ?platform= or ?id= already chosen.
@@ -74,12 +76,14 @@ function currentFolderIds() {
   return ArchiveLogic.descendantFolderIds(state.folders, state.folderSel);
 }
 function filtered() {
-  return ArchiveLogic.filterConversations(state.convs, {
-    query: state.query,
+  const subset=state.convs.filter(c=>(!state.hits || state.hits.has(c.id)) &&
+    (!state.savedOnly || Object.values(c.saved||{}).some(v=>v.star)));
+  const matches=ArchiveLogic.filterConversations(subset, {
     platform: state.platform,
     folderIds: currentFolderIds(),
     tag: state.tag,
   });
+  return state.hits && $("semantic").checked ? matches.sort((a,b)=>state.hits.get(a.id)-state.hits.get(b.id)) : matches;
 }
 function folderName(id) {
   const f = state.folders.find((x) => x.id === id);
@@ -203,15 +207,17 @@ function makeDropTarget(el, folderId) {
 // tokens, so this stays injection-safe).
 function highlight(text, query) {
   const escd = esc(text);
-  const tokens = (query || "").trim().split(/\s+/).filter(Boolean)
+  const tokens = Query.parse(query||"").terms
     .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   if (!tokens.length) return escd;
   return escd.replace(new RegExp("(" + tokens.join("|") + ")", "gi"), "<mark>$1</mark>");
 }
 
 // ---------- list ----------
-function renderList() {
-  const list = filtered();
+let windowStart=0;
+function renderList(scrollOnly=false) {
+  const list = scrollOnly && state.visible ? state.visible : filtered();
+  state.visible=list;
   // prune checked ids no longer in the filtered set isn't needed; keep selection
   if (!list.length) {
     if (!state.convs.length) {
@@ -224,10 +230,14 @@ function renderList() {
     return;
   }
   const listIds = list.map((c) => c.id);
+  const start=Math.max(0,Math.floor($("list").scrollTop/106)-6);
+  windowStart=Math.min(start,Math.max(0,list.length-24));
+  const stop=Math.min(list.length,windowStart+Math.max(24,Math.ceil(innerHeight/106)+14));
   $("list").classList.toggle("selecting", state.checked.size > 0);
   $("list").innerHTML =
     bulkBarHtml(listIds) +
-    list
+    '<div style="height:'+windowStart*106+'px"></div>'+
+    list.slice(windowStart,stop)
       .map((c) => {
         const fn = folderName(c.folderId);
         const tags = (c.tags || []).map((t) => `<span>#${esc(t)}</span>`).join("");
@@ -247,7 +257,7 @@ function renderList() {
         </div>
       </div>`;
       })
-      .join("");
+      .join("")+'<div style="height:'+(list.length-stop)*106+'px"></div>';
   $("list")
     .querySelectorAll(".card")
     .forEach((el) => {
@@ -303,7 +313,7 @@ function wireBulkBar(listIds) {
   if (del) del.onclick = async () => {
     const items = checkedConvs();
     if (!items.length || !confirm(`Delete ${items.length} conversation(s) from the archive?`)) return;
-    for (const c of items) await AnamneDB.deleteConversation(c.id);
+    await AnamneDB.deleteMany(items.map(c=>c.id));
     if (state.checked.has(state.selectedId)) state.selectedId = null;
     state.checked.clear();
     await load();
@@ -331,7 +341,7 @@ function wireBulkBar(listIds) {
     const items = checkedConvs();
     let ok = 0;
     for (const c of items) { try { await Obsidian.syncOne(c); ok++; } catch (_) {} }
-    alert(`Synced ${ok}/${items.length} to Obsidian.` + (ok < items.length ? " (Check the vault folder is set.)" : ""));
+    alert(`Synced ${ok}/${items.length} to Obsidian.` + (ok < items.length ? " Open an unsynced chat and retry to see the error." : ""));
   };
 }
 
@@ -379,6 +389,7 @@ function renderReader() {
       <span class="sp"></span>
       <button class="icon danger" id="del" title="Delete conversation">${ICON.trash}</button>
     </div>
+    <div class="actions"><button id="exclude">Never capture again</button><button id="relate">Link a conversation</button><span id="relations"></span><span id="matchNav"></span></div>
     <div class="status" id="status"></div>
     <div class="tagedit" id="tagedit">${tagChips}</div>
     <div id="imagegallery"></div>
@@ -386,6 +397,7 @@ function renderReader() {
   renderConvImages(c);
   addCodeCopyButtons();
 
+  wireMessages(c);
   $("sync").onclick = async () => {
     setStatus("Syncing…");
     try {
@@ -530,7 +542,7 @@ function cleanedView(c) {
 
 function renderMessages(c) {
   return (c.messages || [])
-    .map((m) => {
+    .map((m,i) => {
       const step = CAMParsers.messageStep(m);
       if (step != null) return step ? `<div class="step">${ICON.step}<em>${esc(step)}</em></div>` : "";
       const who = m.role === "assistant" ? `<span class="dot ${esc(c.platform)}"></span>${esc(CAMParsers.assistantName(c.platform))}` : "You";
@@ -540,7 +552,7 @@ function renderMessages(c) {
       const body = text ? `<div class="bubble"><div class="txt md">${AnamneMD.renderMarkdown(text)}</div></div>` : "";
       const fids = (m.images || []).join(",");
       const imgs = fids ? `<div class="msgimgs" data-imgs="${esc(fids)}"></div>` : "";
-      return `<div class="msg ${esc(m.role)}"><div class="who">${who}${t ? ` <span class="wt">· ${t}</span>` : ""}</div>${body}${imgs}</div>`;
+      return `<div data-index="${i}" class="msg ${esc(m.role)}"><div class="who">${who}${t ? ` <span class="wt">· ${t}</span>` : ""}</div>${body}${imgs}</div>`;
     })
     .join("");
 }
@@ -604,7 +616,8 @@ async function deleteFolder(id) {
 $("newFolder").onclick = createFolder;
 $("search").addEventListener("input", (e) => {
   state.query = e.target.value;
-  renderList();
+  $("list").scrollTop=0;
+  requestSearch();
 });
 
 // Keyboard nav: "/" focus search, ↑/↓ move selection, Enter open, Esc clear.
@@ -626,6 +639,7 @@ document.addEventListener("keydown", (e) => {
       ? Math.min(list.length - 1, idx + 1)
       : Math.max(0, idx < 0 ? 0 : idx - 1);
     state.selectedId = list[next].id;
+    if (next<windowStart || next>=windowStart+20) $("list").scrollTop=next*106;
     renderList();
     renderReader();
     const sel = document.querySelector(".card.sel");
@@ -633,50 +647,17 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-applyUrlParams();
-load().then(() => {
-  const sel = document.querySelector(".card.sel");
-  if (sel) sel.scrollIntoView({ block: "center" });
-});
-
-// Export all: every conversation as Markdown, in the same layout Obsidian sync
-// writes (AI Conversations/<Platform>/<file>.md, images under _attachments/),
-// packed into one .zip download.
 async function exportAll() {
-  const btn = document.getElementById("exportAll");
-  const label = btn.innerHTML;
-  btn.disabled = true;
+  const btn=$("exportAll"), label=btn.innerHTML;
+  const abort=new AbortController();
+  btn.disabled=true;
+  $("cancelExport").hidden=false;
+  $("cancelExport").onclick=()=>abort.abort();
   try {
-    const convs = await AnamneDB.getAllConversations();
-    const enc = new TextEncoder();
-    const entries = [];
-    const ROOT = "AI Conversations";
-    for (let i = 0; i < convs.length; i++) {
-      const c = convs[i];
-      btn.textContent = `Exporting ${i + 1}/${convs.length}…`;
-      entries.push({
-        name: `${ROOT}/${CAMParsers.platformFolder(c.platform)}/${CAMParsers.vaultFilename(c)}`,
-        data: enc.encode(CAMParsers.toObsidianMarkdown(c)),
-      });
-      for (const a of CAMParsers.assetVaultPaths(c, c.images || [])) {
-        const asset = await AnamneDB.getAsset(a.fileId);
-        if (!asset || !asset.bytes) continue;
-        entries.push({ name: `${ROOT}/${a.dir}/${a.vaultName}`, data: new Uint8Array(await asset.bytes.arrayBuffer()) });
-      }
-    }
-    const blob = new Blob([AnamneZip.buildZip(entries)], { type: "application/zip" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `anamne-export-${new Date().toISOString().slice(0, 10)}.zip`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  } catch (e) {
-    console.error("[Anamne] export all failed", e);
-    alert("Export failed: " + e.message);
-  } finally {
-    btn.innerHTML = label;
-    btn.disabled = false;
-  }
+    const missing=await Transfer.save(false,null,(n,total)=>btn.textContent="Exporting "+n+"/"+total,abort.signal);
+    if (missing) alert("Markdown exported. Missing images: "+missing);
+  } catch(e) { if(e.name!=="AbortError") alert(e.message); }
+  finally { btn.disabled=false; btn.innerHTML=label; $("cancelExport").hidden=true; }
 }
 const exportBtn = document.getElementById("exportAll");
 exportBtn.innerHTML = ICON.download + "Export all";
@@ -695,8 +676,155 @@ $("searchwrap").insertAdjacentHTML("afterbegin", ICON.search);
   btn.onclick = () => {
     const next = isDark() ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
-    try { localStorage.setItem("anamne-theme", next); } catch (e) {}
+    try { localStorage.setItem("anamne-theme", next); chrome.storage.local.set({theme:next}); } catch (e) {}
     paint();
   };
   paint();
 })();
+
+let worker,sequence=0,dirty=true;
+function requestSearch(reset=false) {
+  dirty ||= reset;
+  sequence++;
+  if (!state.query.trim()) {
+    state.hits=null;
+    $("searchStatus").textContent="";
+    renderList(); renderReader(); return;
+  }
+  $("searchStatus").textContent="Searching…";
+  worker ||= new Worker("search-worker.js");
+  worker.onmessage=({data})=>{
+    if (data.seq!==sequence) return;
+    $("searchStatus").textContent=data.error||"";
+    state.hits=new Map((data.hits||[]).map((id,i)=>[id,i]));
+    const list=filtered();
+    if (!list.some(c=>c.id===state.selectedId)) state.selectedId=list[0]?.id;
+    $("list").scrollTop=0; renderList(); renderReader();
+  };
+  worker.postMessage({query:state.query,reset:dirty,seq:sequence,semantic:$("semantic").checked});
+  dirty=false;
+}
+$("list").addEventListener("scroll",()=>{
+  const start=Math.max(0,Math.floor($("list").scrollTop/106)-6);
+  if (Math.abs(start-windowStart)>=4) renderList(true);
+});
+$("semantic").onchange=()=>requestSearch();
+$("savedOnly").onclick=()=>{
+  state.savedOnly=!state.savedOnly;
+  $("savedOnly").setAttribute("aria-pressed",String(state.savedOnly));
+  state.selectedId=filtered()[0]?.id; $("list").scrollTop=0; renderAll();
+};
+function control(parent,label,fn) {
+  const b=document.createElement("button");
+  b.textContent=label;
+  b.onclick=async ()=>{
+    try { await fn(); } catch(e) {setStatus(e.message,"bad");}
+  };
+  parent.append(b);
+  return b;
+}
+async function savedSearches() {
+  const {queries=[]}=await chrome.storage.local.get("queries");
+  $("queries").replaceChildren();
+  queries.forEach(query=>{
+    const row=document.createElement("div"); $("queries").append(row);
+    control(row,query,()=>{state.query=$("search").value=query; requestSearch();});
+    control(row,"×",async ()=>{
+      await chrome.storage.local.set({queries:queries.filter(q=>q!==query)}); savedSearches();
+    }).title="Remove saved search";
+  });
+  $("saveQuery").onclick=async ()=>{
+    if (!state.query.trim()) return;
+    await chrome.storage.local.set({queries:[...new Set([...queries,state.query])]}); savedSearches();
+  };
+}
+function wireMessages(c) {
+  $("exclude").onclick=async ()=>{
+    if (!confirm("Skip future captures of this conversation? The archived copy will remain until you delete it.")) return;
+    const {excluded=[]}=await chrome.storage.local.get("excluded");
+    await chrome.storage.local.set({excluded:[...new Set([...excluded,c.id])]}); setStatus("Excluded","ok");
+  };
+  $("relate").onclick=async ()=>{
+    const title=prompt("Enter a unique part of another conversation’s title");
+    if (!title) return;
+    const matches=state.convs.filter(x=>x.id!==c.id && x.title.toLowerCase().includes(title.toLowerCase()));
+    if (matches.length!==1) return setStatus("Found "+matches.length+" matches. Try a more specific title.","bad");
+    await AnamneDB.updateConversation(c.id,{related:[...new Set([...(c.related||[]),matches[0].id])]});
+    await load();
+  };
+  for (const id of c.related||[]) {
+    const linked=state.convs.find(x=>x.id===id);
+    if (linked) control($("relations"),linked.title,()=>{state.selectedId=id;renderAll();});
+    control($("relations"),"×",async ()=>{
+      await AnamneDB.updateConversation(c.id,{related:c.related.filter(x=>x!==id)}); await load();
+    }).title="Remove link";
+  }
+  const q=Query.parse(state.query), hits=[];
+  for (const el of document.querySelectorAll(".msg[data-index]")) {
+    const i=+el.dataset.index, m=c.messages[i];
+    const key=m.id?"id:"+m.id:"turn:"+m.role+":"+(m.time??i)+":"+AnamneZip.crc32(new TextEncoder().encode(m.text));
+    const rec=c.saved?.[key]||{text:m.text,role:m.role};
+    if (state.savedOnly && !rec.star) {el.hidden=true; el.style.display="none"; continue;}
+    const actions=document.createElement("div"); actions.className="actions"; el.append(actions);
+    const change=async patch=>{
+      const saved={...c.saved,[key]:{...rec,...patch}};
+      if (!saved[key].star && !saved[key].note) delete saved[key];
+      await AnamneDB.updateConversation(c.id,{saved}); await load();
+    };
+    control(actions,rec.star?"★ Saved":"☆ Save",()=>change({star:!rec.star})).setAttribute("aria-pressed",!!rec.star);
+    control(actions,"Copy Markdown",async ()=>{await navigator.clipboard.writeText(m.text);setStatus("Copied","ok");});
+    control(actions,"Note",()=>{
+      const note=prompt("Personal note",rec.note||"");
+      if (note!==null) return change({note});
+    });
+    control(actions,"Save prompt",async ()=>{
+      const title=prompt("Prompt title",m.text.slice(0,48));
+      if (!title) return;
+      await AnamneDB.putPrompt({id:crypto.randomUUID(),title,body:m.text,tags:[],createdAt:Date.now(),updatedAt:Date.now(),useCount:0});
+      setStatus("Saved to Prompts","ok");
+    });
+    control(actions,"Export .md",()=>{
+      const a=document.createElement("a");
+      a.download=CAMParsers.vaultFilename(c).replace(/\.md$/," - "+(i+1)+".md");
+      a.href=URL.createObjectURL(new Blob([m.text+"\n\n"+(rec.note||"")],{type:"text/markdown"}));
+      a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    });
+    if (rec.note) {
+      const note=document.createElement("div"); note.className="personal"; note.textContent=rec.note; el.append(note);
+    }
+    if (q.fields.from && m.role!==(["me","user"].includes(q.fields.from[0])?"user":"assistant")) continue;
+    if (!q.terms.length) continue;
+    const body=el.querySelector(".txt");
+    if (!body) continue;
+    const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT), nodes=[];
+    while (walker.nextNode()) if(!walker.currentNode.parentElement.closest("button")) nodes.push(walker.currentNode);
+    const pattern=new RegExp(q.terms.map(t=>t.replace(/[.*+?^\x24{}()|[\]\\]/g,"\\$&")).join("|"),"gi");
+    for (const node of nodes) {
+      const fragment=document.createDocumentFragment(); let end=0;
+      for (const match of node.data.matchAll(pattern)) {
+        const mark=document.createElement("mark"); mark.textContent=match[0]; hits.push(mark);
+        fragment.append(node.data.slice(end,match.index),mark); end=match.index+match[0].length;
+      }
+      if (end) {fragment.append(node.data.slice(end)); node.replaceWith(fragment);}
+    }
+  }
+  if (hits.length) {
+    let at=0;
+    const nav=$("matchNav"), counter=document.createElement("span");
+    nav.append(counter);
+    const jump=n=>{
+      hits[at].style.outline="";
+      at=(at+n+hits.length)%hits.length;
+      counter.textContent=(at+1)+"/"+hits.length+" ";
+      hits[at].style.outline="2px solid var(--blue)";
+      hits[at].scrollIntoView({block:"center"});
+    };
+    control(nav,"↑",()=>jump(-1)).title="Previous match";
+    control(nav,"↓",()=>jump(1)).title="Next match"; jump(0);
+  }
+}
+applyUrlParams();
+savedSearches();
+load().then(()=>{
+  $("list").scrollTop=Math.max(0,filtered().findIndex(c=>c.id===state.selectedId)*106-160);
+});

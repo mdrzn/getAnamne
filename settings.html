@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Anamne settings</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="theme.js"></script>
+<style>
+:root{color-scheme:light;--bg:#faf9f7;--ink:#191927;--line:#dfdedb;--muted:#575763;--accent:#a04825}
+[data-theme=dark]{color-scheme:dark;--bg:#18181a;--ink:#eee;--line:#39393d;--muted:#b3b3bd;--accent:#ef986d}
+body{max-width:680px;margin:36px auto 110px;padding:0 24px;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui}
+header,.row,label{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:20px;margin-right:auto}h2{font-size:16px;margin:0 0 15px}
+section{padding:24px 0;border-top:1px solid var(--line)}
+label{margin:10px 0} a{color:var(--accent)}
+p,small,output{color:var(--muted)} small{margin-left:auto;font-size:13px}
+button,input,textarea,select{font:inherit;color:inherit;accent-color:var(--accent)}
+button,select,textarea,input[type=text]{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 11px}
+textarea,input[type=text]{width:100%;font:13px/1.5 monospace;box-sizing:border-box}
+button{cursor:pointer;font-weight:500}button:hover{border-color:var(--accent)}button:disabled{opacity:.5}
+#status{position:fixed;bottom:0;left:0;right:0;text-align:center;padding:16px;background:var(--ink);color:var(--bg)}
+#status:empty{display:none}.danger{color:var(--accent)}details{margin-top:16px}summary{cursor:pointer}
+</style></head>
+<body><header><img src="icons/icon32.png" alt=""><h1>Settings</h1><a href="archive.html">Open archive</a></header>
+<section id="import"><h2>Import and backup</h2>
+<p>Choose a ChatGPT or Claude export (.json or .zip), or restore an Anamne backup. Existing records take priority.</p>
+<div class="row"><input hidden type="file" id="file" accept=".json,.zip"><button id="choose">Import or restore</button><button id="backup">Create backup</button><button hidden id="cancel">Cancel</button></div>
+<p>Backups contain readable conversations, images, folders, prompts and preferences. Keep them in a private folder.</p>
+<div class="row"><button id="schedule">Choose daily backup folder</button><button id="stop" hidden>Stop backups</button></div><p id="scheduled"></p>
+</section>
+<section id="capture"><h2>Capture</h2><div id="sites"></div>
+<label><input type="checkbox" id="images">Save images</label>
+<label><input type="checkbox" id="temporary">Skip recognized temporary chats</label>
+<label>Delete local chats after <select id="days"><option value="0">Never</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option></select></label>
+<p>Age is measured from the last content change or imported date. The daily cleanup includes favorites. Copies in backups and Obsidian stay in place.</p>
+<button id="resetExcluded">Reset conversation exclusions</button></section>
+<section id="vault"><h2>Obsidian</h2><div class="row"><button id="pick">Connect folder</button><button id="disconnect">Disconnect</button><button id="resync">Re-sync everything</button></div>
+<label><input type="checkbox" id="auto">Sync pending notes daily when permission allows</label>
+<p id="syncState"></p><details><summary>Note layout</summary>
+<label>Folders inside AI Conversations<input id="path" type="text" placeholder="{{platform}}"></label>
+<p>Use {{platform}}, {{folder}}, {{year}}, {{month}}, {{date}} or {{title}} separated by /.</p>
+<label>Additional YAML fields<textarea id="fields" rows="2" placeholder="project: research"></textarea></label>
+<label>Markdown template<textarea id="template" rows="5"></textarea></label>
+<button id="layout">Apply layout</button></details>
+<p>Write personal notes below the comment at the end of each file. Anamne stops if it finds edits above that comment.</p></section>
+<section><h2>Semantic search</h2>
+<p>Optional. Load a local fastText .vec or GloVe .txt file, optionally gzipped. Anamne stores the file locally and uses the first 50,000 word vectors. Choose a model in your search language.</p>
+<input id="model" type="file" accept=".txt,.vec,.gz" hidden><div class="row"><button id="chooseModel">Choose model</button><button id="removeModel">Remove model</button></div><p id="modelState"></p></section>
+<section><h2>Local storage</h2><p id="usage"></p><div class="row"><button id="clean">Remove unused images</button><button id="clear" class="danger">Delete all conversations</button></div></section>
+<div role="status" id="status"></div>
+<script src="db.js"></script><script src="parsers.js"></script><script src="obsidian.js"></script><script src="zip.js"></script><script src="transfer.js"></script><script src="settings.js"></script></body></html>

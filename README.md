@@ -2,12 +2,24 @@
 
 <h1 align="center">Anamne</h1>
 
-<p align="center">A free, open-source Chrome extension that keeps every AI conversation you have in a private, searchable archive.<br>
+<p align="center">A free, open-source Chrome extension that keeps the AI conversations you open in a private, searchable archive.<br>
 ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to Obsidian as Markdown if you want.</p>
 
 <p align="center"><a href="https://chromewebstore.google.com/detail/famgjpiggdaenmgnemmcjobbogdmghlj">Chrome Web Store</a> · <a href="https://getanamne.com">getanamne.com</a></p>
 
 ![The Anamne archive: folders and platforms on the left, conversations in the middle, the open conversation on the right](docs/archive.png)
+
+## Version 1.6
+
+Check the version in the popup. The Chrome Web Store may still distribute 1.2.6 during review. A separate unpacked installation has its own local database. Back up your original archive before changing installations. Reload an unpacked extension after replacing its files.
+
+- **Import** ChatGPT or Claude conversation exports in Settings. Use a ZIP or conversations.json. Anamne keeps the current ChatGPT branch under its original ID and imports alternate branches separately.
+- **Create backup** saves a readable ZIP with chats, captured images, folders, prompts and preferences. Restore merges by ID and keeps existing local records. The Markdown ZIP is for reading. Store backups privately. Models, permissions, schedules and vault links stay on the original device.
+- **Capture controls** include pause, site switches, optional images, recognized temporary chats and exclusions. Excluding a chat keeps the current copy. Delete it separately if needed. Settings shows the most recent attempted capture per site.
+- **Search** accepts quoted phrases and filters such as `from:me platform:claude after:2026-01-01`, `tag:work`, `language:python`, `has:image`, `has:code`, `from:ai` and `before:2026-02-01`. Use Search options to save a query. Mark individual messages with a star or add a note.
+- **Semantic ranking** is optional. Choose a local fastText .vec or GloVe .txt file (plain or gzip) in Settings and reopen the archive. The worker averages word vectors and ranks results by cosine similarity, using the first 50,000 entries. Quality depends on language and vocabulary. The model stays local.
+- **Vault settings** accept a folder pattern such as `{{platform}}/{{folder}}/{{year}}/{{month}}`, extra YAML lines and a Markdown template. Add personal notes below the generated comment. If the generated section has changed, move the edited file aside and retry. After upgrading, old files may need this check once.
+- **Daily tasks** use Chrome alarms when the browser runs and folder permissions are available. Backups and sync are optional. Older backups remain until you delete them. Local expiration is off by default. Enabling it includes favorites and old imports.
 
 ## Features
 
@@ -98,13 +110,13 @@ Anamne reads the JSON the chat sites already download, not the rendered page, so
 2. `platforms.js` decides which endpoints are conversations, one entry per site.
 3. `bridge.js` forwards those payloads to the service worker. Claude now loads conversations in a binary format, so on claude.ai `bridge.js` requests the same conversation as JSON (`claude-rest.js` builds the URL), when you open it and after each reply.
 4. `background.js` turns them into one common shape with `parsers.js` and stores them in IndexedDB through `db.js`.
-5. `popup.js`, `archive.js` and `prompts.js` are the extension pages. `obsidian.js` writes to your vault from those pages, because the File System Access API needs a window and a click.
+5. The popup reads lightweight summaries. Search runs in a worker. Folder access begins in a visible extension page. Daily jobs reuse existing grants and report permission failures in Settings.
 
-When a site changes its API, capture for that site stops and the service worker's console (`chrome://extensions` → Anamne → service worker) shows `[Anamne]` warnings with the shape of the response it couldn't parse, never its content.
+If a platform changes its response format, check Settings for capture status. Some changes can prevent a request from being recognized at all.
 
 ## Privacy
 
-Anamne has no account and no analytics, and no server ever receives your conversations. They're stored in your browser's IndexedDB and leave it only when you sync or export them to a folder you chose.
+Anamne has no account and no analytics, and your conversations are never sent to Anamne. They're stored in your browser's IndexedDB and leave it only when you sync or export them to a folder you chose.
 
 The extension makes these network requests:
 
@@ -117,7 +129,7 @@ The extension makes these network requests:
 | Perplexity threads | `perplexity.ai`, with your existing session | shortly after each reply in a thread the page has loaded |
 | Problem report | `getanamne.com/report.php`, forwarded to the developer on Telegram | only when you fill in **Report a problem** and click Send |
 
-Everything else it reads is traffic the chat site's own page already made. These requests ask the site for the same conversation data its own page requests when you open a chat, using the login the page already has. Nothing leaves your browser.
+Everything else it reads is traffic the chat site's own page already made. These requests ask the site for the same conversation data its own page requests when you open a chat, using the login the page already has. The extension does not send archive contents to the developer.
 
 ## Limitations
 
@@ -125,9 +137,13 @@ Everything else it reads is traffic the chat site's own page already made. These
 - The archive lives in one browser profile. Clearing site data for the extension or uninstalling it deletes the archive, so sync to Obsidian or use **Export all** if you want a copy.
 - Each site's API is undocumented and changes without notice. When one changes, capture for that site stops until the parser is updated.
 
+- ChatGPT and Gemini can return partial history. Messages with stable IDs are merged. Claude imports cover text. DeepSeek and Grok rely on the current thread endpoints. Temporary chat detection depends on recognizable flags.
+- ZIP support covers stored and deflated entries, up to 512 MiB per imported file and classic ZIP bounds (under 4 GiB, fewer than 65,535 entries). Imported attachments require matching file IDs. Save original exports separately.
+- Search builds an in-memory index on demand. Large archives and local models can use substantial memory.
+
 ## Development
 
-Tests are plain Node scripts (Node 18 or later, no dependencies):
+Tests are plain Node scripts (Node 24 and Python 3):
 
 ```sh
 for t in test/*.test.mjs; do node "$t" || exit 1; done
@@ -146,7 +162,7 @@ To add a site:
 
 ## Contribute
 
-Bug reports and pull requests are welcome. For capture bugs, include the site, what you expected to see and any `[Anamne]` warnings from the service worker console, with private details removed. If you don't use GitHub, **Report a problem** in the popup reaches me too. Keep pull requests focused, and add or update a test when you change parsing.
+Bug reports and pull requests are welcome. For capture bugs, include the site, what you expected to see and the status shown in Settings, with private details removed. If you don't use GitHub, **Report a problem** in the popup reaches me too. Keep pull requests focused, and add or update a test when you change parsing.
 
 ## Credits
 

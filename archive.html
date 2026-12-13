@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <title>Anamne archive</title>
   <style>
+    [hidden]{display:none!important}
     :root{
       --bg:#F4EFE6; --surface:#FFFFFF; --surface2:#FBF8F2; --sel:#F6EEE6; --ink:#14142B; --body:#2a2a33; --muted:#6E6655; --faint:#A89F8B;
       --line:rgba(20,20,43,.12); --line2:rgba(20,20,43,.07); --ok:#5B7C5A; --bad:#B3402E; --blue:#C2643B;
@@ -184,6 +185,17 @@
     [data-theme="dark"] .msg .txt.md code{background:rgba(255,255,255,.10);}
     [data-theme="dark"] .msg .txt.md pre{background:#0f0f10; border:1px solid var(--line);}
     @media (max-width:1100px){ .layout{grid-template-columns:210px minmax(260px,340px) 1fr;} }
+    .card{height:104px;overflow:hidden}
+    .list{overflow-anchor:none}
+    .actions{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+    .actions button,.sidebar details button{font-size:11.5px;padding:3px 6px;color:var(--muted)}
+    .actions button:hover,.actions button[aria-pressed=true]{color:var(--blue)}
+    .sidebar details{margin:8px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+    summary{cursor:pointer}#queries button{white-space:normal;overflow-wrap:anywhere}
+    .personal{padding:9px;border-left:3px solid var(--blue);white-space:pre-wrap}
+    #savedOnly{margin:8px 0}
+    #savedOnly[aria-pressed=true]{background:var(--tint)}
+    .reader .who{flex-wrap:wrap}
   </style>
   <script src="theme.js"></script>
 </head>
@@ -191,12 +203,20 @@
   <header>
     <img src="icons/icon128.png" alt="" />
     <h1>Anamne</h1>
+    <a href="settings.html#import" style="color:var(--ink)">Import &amp; settings</a>
+    <button hidden id="cancelExport">Cancel</button>
     <button class="outline" id="exportAll" title="Download every conversation as Markdown in a .zip"></button>
     <button class="icon" id="themebtn" type="button" aria-label="Toggle dark mode"></button>
   </header>
   <div class="layout">
     <aside class="sidebar">
       <div class="search" id="searchwrap"><input type="search" id="search" placeholder="Search" autocomplete="off" /><kbd>/</kbd></div>
+      <details><summary>Search options</summary>
+        <p>Use "exact phrase", platform:claude, tag:work, from:me, from:ai, has:image, has:code, language:python, after:2026-01-01 or before:2026-02-01.</p>
+        <label><input id="semantic" type="checkbox"> Semantic search</label>
+        <p><button id="saveQuery">Save search</button></p><div id="queries"></div>
+      </details><div role="status" id="searchStatus"></div>
+      <button id="savedOnly" aria-pressed="false">★ Saved messages</button>
       <div id="views"></div>
       <div class="sec">Sites</div>
       <div id="platforms"></div>
@@ -215,6 +235,8 @@
   <script src="md.js"></script>
   <script src="obsidian.js"></script>
   <script src="zip.js"></script>
+  <script src="transfer.js"></script>
+  <script src="search.js"></script>
   <script src="archive.js"></script>
 </body>
 </html>

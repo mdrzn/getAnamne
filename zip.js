@@ -39,15 +39,16 @@
   }
 
   // entries: [{ name: "dir/file.md", data: Uint8Array }] → Uint8Array (.zip bytes)
-  function buildZip(entries, now = new Date()) {
+  function writer(now = new Date()) {
     const enc = new TextEncoder();
     const { time, date } = dosDateTime(now);
     const seen = new Set();
-    const locals = [];
+
     const centrals = [];
     let offset = 0;
 
-    for (const e of entries) {
+    function add(e) {
+      if (!e.name || /(^|[\\/])\.\.?([\\/]|$)|^[\\/]|\x00/.test(e.name)) throw Error("Invalid ZIP path");
       const name = uniqueName(e.name, seen);
       seen.add(name);
       const nameBytes = enc.encode(name);
@@ -66,7 +67,7 @@
       lh.setUint32(22, data.length, true);
       lh.setUint16(26, nameBytes.length, true);
       lh.setUint16(28, 0, true);
-      locals.push(new Uint8Array(lh.buffer), nameBytes, data);
+
 
       const ch = new DataView(new ArrayBuffer(46));
       ch.setUint32(0, 0x02014b50, true);
@@ -84,24 +85,69 @@
       centrals.push(new Uint8Array(ch.buffer), nameBytes);
 
       offset += 30 + nameBytes.length + data.length;
+      if (offset>0xffffffff || seen.size>=65535 || nameBytes.length>65535) throw Error("ZIP exceeds classic ZIP limits. Export smaller batches.");
+      return [new Uint8Array(lh.buffer), nameBytes, data];
     }
-
+    function finish() {
     const cdSize = centrals.reduce((n, b) => n + b.length, 0);
     const end = new DataView(new ArrayBuffer(22));
     end.setUint32(0, 0x06054b50, true);
-    end.setUint16(8, entries.length, true);
-    end.setUint16(10, entries.length, true);
+    end.setUint16(8, seen.size, true);
+    end.setUint16(10, seen.size, true);
     end.setUint32(12, cdSize, true);
     end.setUint32(16, offset, true);
 
-    const parts = [...locals, ...centrals, new Uint8Array(end.buffer)];
+    if (offset+cdSize+22>0xffffffff) throw Error("ZIP exceeds 4 GiB");
+    return [...centrals,new Uint8Array(end.buffer)];
+    }
+    return {add,finish};
+  }
+  function buildZip(entries, now) {
+    const w=writer(now);
+    const parts = [...entries.flatMap(w.add), ...w.finish()];
     const out = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
     let p = 0;
     for (const b of parts) { out.set(b, p); p += b.length; }
     return out;
   }
 
-  const api = { buildZip, crc32 };
+  // Read only explicitly requested files. Nothing is extracted to disk.
+  async function reader(file) {
+    const view = async (start,size) => new DataView(await file.slice(start,start+size).arrayBuffer());
+    const tail = await view(Math.max(0,file.size-65557),65557);
+    let at = tail.byteLength-22;
+    while (at>=0 && tail.getUint32(at,true)!==0x06054b50) at--;
+    if (at<0) throw Error("Invalid ZIP");
+    const count = tail.getUint16(at+10,true);
+    let pos = tail.getUint32(at+16,true);
+    const files = new Map();
+    for (let i=0;i<count;i++) {
+      const header = await view(pos,46);
+      if (header.getUint32(0,true)!==0x02014b50) throw Error("Invalid ZIP directory or ZIP64");
+      const len = header.getUint16(28,true);
+      const name = new TextDecoder().decode(await view(pos+46,len));
+      pos+=46+len+header.getUint16(30,true)+header.getUint16(32,true);
+      if (files.has(name)) throw Error("Ambiguous duplicate archive entry");
+      files.set(name,async () => {
+        const offset = header.getUint32(42,true);
+        const local = await view(offset,30);
+        const start = offset+30+local.getUint16(26,true)+local.getUint16(28,true);
+        const method = header.getUint16(10,true);
+        const size = header.getUint32(24,true);
+        if (size>512*1024*1024 || ![0,8].includes(method) || header.getUint16(8,true)&1) throw Error("Unsupported archive entry or file over 512 MiB");
+        const blob = file.slice(start,start+header.getUint32(20,true));
+        const stream = method ? blob.stream().pipeThrough(new DecompressionStream("deflate-raw")) : blob.stream();
+        const bytes = new Uint8Array(size);
+        let cursor = 0;
+        const reader=stream.getReader();
+        while(true) { const {value,done}=await reader.read(); if (done) break; bytes.set(value,cursor); cursor+=value.length; }
+        if (cursor!==size || crc32(bytes)!==header.getUint32(16,true)) throw Error("Damaged archive entry");
+        return bytes;
+      });
+    }
+    return files;
+  }
+  const api = { buildZip, crc32, writer, reader };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AnamneZip = api;
 })(typeof self !== "undefined" ? self : this);

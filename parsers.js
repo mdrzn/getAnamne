@@ -784,6 +784,9 @@
         if (p) body += `![${p.vaultName}](<${p.relPath}>)\n\n`;
       }
     }
+    for (const entry of Object.values(conv.saved || {})) {
+      if (entry.note || entry.star) body += "\n### "+(entry.star?"★ Saved message":"Personal note")+"\n\n> "+entry.text.replaceAll("\n","\n> ")+"\n\n"+(entry.note || "")+"\n";
+    }
     return fm + top + body.trimEnd() + "\n";
   }
 
@@ -933,6 +936,7 @@
 
   const api = {
     mergeMessages,
+    isoDate, earliestTime, sanitizeName, shortId,
     parseChatGPT,
     parseClaude,
     parseDeepSeek,

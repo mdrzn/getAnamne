@@ -1,7 +1,7 @@
 // Service worker. Receives capture payloads from the bridge, parses them with the
 // shared parsers and stores normalized conversations in IndexedDB (via db.js).
 // Parse failures go to this worker's console.
-importScripts("config.js", "db.js", "parsers.js", "platforms.js");
+importScripts("config.js", "db.js", "parsers.js", "platforms.js","obsidian.js","zip.js","transfer.js");
 
 // Verbose progress logging — only in DEV builds. Real failures use console.warn so they
 // stay visible in store builds for support diagnostics.
@@ -16,8 +16,8 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || msg.from !== "cam" || !msg.payload) return;
   const p = msg.payload;
-  if (p.type === "capture") handleCapture(p, sender);
-  else if (p.type === "error") console.warn("[Anamne] capture error", p.url, p.message);
+  if (p.type === "capture") handleCapture(p, sender).catch(e=>console.warn("[Anamne]",e.message));
+  else if (p.type === "error" && p.platform) status(p.platform,false);
 });
 
 // Prompt-library picker (content script) requests — content scripts run in the
@@ -45,29 +45,15 @@ const PARSERS = {
   grok: "parseGrok", perplexity: "parsePerplexity", gemini: "parseGemini",
 };
 
-// Key names and value types of a payload, two levels deep, never the values. Logged
-// when a recognized response can't be parsed, so the warning shows how the site
-// reshaped its data without exposing anyone's chats.
-function payloadShape(body) {
-  const t = (v) => (Array.isArray(v) ? "array(" + v.length + ")" : v === null ? "null" : typeof v);
-  try {
-    const obj = JSON.parse(body);
-    if (!obj || typeof obj !== "object") return t(obj);
-    const first = Array.isArray(obj) ? obj[0] : obj;
-    const desc = (o) => Object.keys(o || {}).slice(0, 25).map((k) => {
-      const v = o[k];
-      const inner = v && typeof v === "object" ? Array.isArray(v) ? v[0] : v : null;
-      return inner && typeof inner === "object"
-        ? `${k}:${t(v)}{${Object.keys(inner).slice(0, 12).join(",")}}`
-        : `${k}:${t(v)}`;
-    }).join(" ");
-    return (Array.isArray(obj) ? `array(${obj.length}) of ` : "") + desc(first);
-  } catch (_) {
-    return "not JSON, " + String(body || "").length + " chars";
-  }
+async function status(platform,ok) {
+  if (!Object.hasOwn(PARSERS,platform)) return;
+  await chrome.storage.local.set({["status_"+platform]:{ok,at:Date.now()}});
 }
-
 async function handleCapture(p, sender) {
+  const {settings={},pause=0,excluded=[]}=await chrome.storage.local.get(["settings","pause","excluded"]);
+  if (!Object.hasOwn(PARSERS,p.platform) || pause>Date.now() || settings.disabled?.includes(p.platform)) return;
+  if (settings.temporary!==false && (/temporary-chat=true/.test(sender.url||"") ||
+      /"(?:is_temporary|is_temporary_chat|history_and_training_disabled)"\s*:\s*true/.test(p.body))) return;
   if (p.kind === "stream") {
     // As of 2026, the streaming POST only returns a handoff envelope — the actual
     // reply streams over a separate SSE/WebSocket channel. No content to store; the
@@ -79,19 +65,29 @@ async function handleCapture(p, sender) {
     const fnName = PARSERS[p.platform];
     if (fnName && self.CAMParsers[fnName]) conv = self.CAMParsers[fnName](p.body, p.url);
   } catch (e) {
-    return console.warn("[Anamne] parse error", p.url, e);
+    return status(p.platform,false);
   }
   if (!conv) {
     // Gemini fans out dozens of batchexecute calls; only hNvQHb carries the
     // conversation, so only a miss there is worth logging.
     if (p.platform === "gemini" && !/rpcids=hNvQHb/.test(p.url)) return;
-    return console.warn("[Anamne] nothing parsed", p.url, payloadShape(p.body));
+    return status(p.platform,false);
   }
   try {
+    if (excluded.includes(conv.id)) return;
+    if (settings.images===false) for (const m of conv.messages) delete m.images;
+    if (typeof conv.id!=="string") conv.id=String(conv.id);
     await self.AnamneDB.saveCapture({ ...conv, capturedAt: Date.now() });
+    await status(p.platform,true);
     await updateBadge();
+    if (sender.tab?.id!=null) {
+      const tabId=sender.tab.id;
+      chrome.action.setBadgeText({tabId,text:"✓"}).catch(()=>{});
+      setTimeout(()=>chrome.action.setBadgeText({tabId,text:null}).catch(()=>{}),2000);
+    }
+    if (settings.images===false) return;
   } catch (e) {
-    console.warn("[Anamne] save failed", p.url, e);
+    return status(p.platform,false);
   }
   // Also capture images. ChatGPT bytes are fetched by the content script (the
   // download needs the page session); Gemini's image URLs are public, so the
@@ -140,9 +136,7 @@ async function captureGeminiImages(body, convId) {
     const bytes = await fetchGeminiImage(a);
     if (!bytes) continue;
     try {
-      await self.AnamneDB.putAsset({ id: a.fileId, mime: a.mime, bytes, size: bytes.size, filename: a.filename, width: a.width, height: a.height, capturedAt: Date.now() });
-      // Bytes now available → new export version so Obsidian re-syncs the note with the image.
-      await self.AnamneDB.updateConversation(convId, { exportVersion: crypto.randomUUID() });
+      await self.AnamneDB.storeAsset({ id: a.fileId, mime: a.mime, bytes, size: bytes.size, filename: a.filename, width: a.width, height: a.height, capturedAt: Date.now() },convId);
       dlog("[anamne] stored gemini image", a.fileId, Math.round(bytes.size / 1024) + "KB");
     } catch (e) { console.warn("[anamne] gemini image fail", a.fileId, e); }
   }
@@ -227,20 +221,16 @@ async function captureChatGPTImages(body, convId, tabId) {
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg || msg.from !== "anamne-img-result") return;
   if (msg.done) {
+    capturingConvs.delete(msg.conversationId);
     dlog("[anamne] image batch done:", msg.ok, "ok,", msg.fail, "failed");
     return;
   }
   if (!msg.ok || !msg.b64) { console.warn("[anamne] image FAIL", msg.fileId, msg.error); return; }
   const bytes = b64ToBlob(msg.b64, msg.mime);
-  self.AnamneDB.putAsset({
+  self.AnamneDB.storeAsset({
     id: msg.fileId, mime: msg.mime, bytes, size: bytes.size,
     filename: msg.filename, width: msg.width, height: msg.height, capturedAt: Date.now(),
-  })
-    .then(() => {
-      dlog("[anamne] stored image", msg.fileId, Math.round(bytes.size / 1024) + "KB");
-      // Bytes now available → bump export version so Obsidian re-syncs with the image.
-      if (msg.conversationId) return self.AnamneDB.updateConversation(msg.conversationId, { exportVersion: crypto.randomUUID() });
-    })
+  },msg.conversationId)
     .catch((e) => console.warn("[anamne] store failed", msg.fileId, e));
 });
 
@@ -267,3 +257,39 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   ]).catch(() => {});
   chrome.storage.sync.remove(["extensionpay_api_key", "extensionpay_installed_at", "extensionpay_user"]).catch(() => {});
 });
+
+// Expiration is opt-in. Run at startup and when Chrome wakes the worker.
+async function maintain() {
+  const {settings={}}=await chrome.storage.local.get("settings");
+  if ([30,90,365].includes(settings.days)) {
+    const cutoff=Date.now()-settings.days*86400000;
+    const ids=(await AnamneDB.summaries()).filter(c=>c.capturedAt<cutoff).map(c=>c.id);
+    if (ids.length) { await AnamneDB.deleteMany(ids); await updateBadge(); }
+  }
+}
+chrome.runtime.onInstalled.addListener(async ()=>{
+  // Older unreferenced images can be reviewed and cleaned in Settings.
+  await chrome.storage.local.remove("cam_synced");
+});
+chrome.runtime.onStartup.addListener(maintain);
+async function daily() {
+  const {settings={}}=await chrome.storage.local.get("settings");
+  const directory=await AnamneDB.kvGet("backup_dir");
+  if (directory) {
+    try {
+      if (!await Obsidian.hasPermission(directory)) throw Error("Choose the folder again to grant access");
+      await Transfer.save(true,directory);
+      await chrome.storage.local.set({lastBackup:"Saved "+new Date().toLocaleString()});
+    } catch(e) { await chrome.storage.local.set({lastBackup:"Backup failed: "+e.message}); }
+  }
+  if (settings.auto && await Obsidian.getVaultHandle()) {
+    try {
+      const r=await Obsidian.syncAllNew(await AnamneDB.summaries(),false,true);
+      await chrome.storage.local.set({lastSync:r.errors[0]?.message || "Checked "+new Date().toLocaleString()});
+    } catch(e) { await chrome.storage.local.set({lastSync:e.message}); }
+  }
+  await maintain();
+}
+chrome.alarms.onAlarm.addListener(a=>{ if (a.name==="maintenance") daily(); });
+chrome.alarms.get("maintenance").then(a=>{ if (!a) chrome.alarms.create("maintenance",{periodInMinutes:1440}); });
+chrome.runtime.onMessage.addListener(msg=>{ if(msg?.action==="refreshBadge") updateBadge(); });

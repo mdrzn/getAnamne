@@ -1,0 +1,117 @@
+// Run against an unpacked build in a disposable Chromium profile.
+const {chromium}=require("playwright");
+const path=require("node:path"), assert=require("node:assert/strict");
+const dir=path.resolve(process.argv[2]||".");
+(async()=>{
+  const ctx=await chromium.launchPersistentContext("",{channel:"chromium",headless:true,
+    executablePath:process.env.CHROMIUM || undefined,
+    args:["--disable-extensions-except="+dir,"--load-extension="+dir]});
+  try {
+    const sw=ctx.serviceWorkers()[0]||await ctx.waitForEvent("serviceworker",{timeout:10000});
+    const p=await ctx.newPage(),errors=[];
+    p.setDefaultTimeout(5000);
+    async function until(fn){ for(let i=0;i<80;i++){if(await p.evaluate(fn)) return; await p.waitForTimeout(50);} throw Error(String(fn)+" "+await p.locator("body").innerText().then(s=>s.slice(0,480))); }
+    p.on("pageerror",e=>{errors.push(e.message);console.error(e.message);});
+    p.on("console",m=>{if(m.type()==="error") console.error(m.text());});
+    const page=name=>p.goto(new URL(name+".html",sw.url()).href);
+    await page("settings");
+    await p.waitForSelector("#sites input");
+    await p.evaluate(async ()=>{
+      const test=(ok,msg)=>{if(!ok) throw Error(msg);};
+      const db=AnamneDB;
+      const c={id:"test",platform:"chatgpt",title:"Hello",messages:[{text:"saved phrase",role:"user",id:"m1"}],images:[{fileId:"f",filename:"f.png",mime:"image/png"}]};
+      const a=await db.saveCapture(c),b=await db.saveCapture(c);
+      test(a.exportVersion===b.exportVersion,"unchanged");
+      await db.saveCapture({...c,id:"test2"});
+      await db.storeAsset({id:"f",mime:"image/png",bytes:new Blob(["abc"],{type:"image/png"})},c.id);
+      await db.deleteConversation("test2");
+      test(await db.hasAsset("f"),"shared image");
+      const fs=await navigator.storage.getDirectory();
+      const folder=await fs.getDirectoryHandle("backup",{create:true});
+      await db.putFolder({id:"folder",name:"Folder",parentId:null});
+      await db.putPrompt({id:"prompt",title:"Demo",body:"hello",tags:[]});
+      await Transfer.save(true,folder);
+      const file=await (await folder.values().next()).value.getFile();
+      const data=await Transfer.inspect(file);
+      test(data.assets.length===1 && data.folders.length && data.prompts.length,"backup");
+      await db.deleteConversation(c.id);
+      test(!await db.hasAsset("f"),"orphan");
+      test(!await db.storeAsset({id:"f"},c.id),"late image");
+      test(await db.mergeArchive(data)===1 && await db.mergeArchive(data)===0,"restore");
+      test(await (await db.getAsset("f")).bytes.text()==="abc","bytes");
+      const vault=await fs.getDirectoryHandle("vault",{create:true});
+      window.showDirectoryPicker=async()=>vault;
+      await Obsidian.pickVaultFolder();
+      const sync=async()=>Obsidian.syncAllNew(await db.summaries());
+      const result=await sync();
+      test(result.written===1,JSON.stringify(result));
+      test((await sync()).total===0,"synced");
+      const sub=await (await vault.getDirectoryHandle("AI Conversations")).getDirectoryHandle("ChatGPT");
+      const note=(await sub.values().next()).value;
+      const original=await (await note.getFile()).text();
+      const edit=async text=>{const out=await note.createWritable(); await out.write(text); await out.close();};
+      await edit(original+"Personal");
+      await db.updateConversation(c.id,{tags:["demo"]});
+      test((await sync()).written===1 && (await (await note.getFile()).text()).endsWith("Personal"),"preserve notes");
+      await edit("Manual edit");
+      await db.updateConversation(c.id,{title:"Changed"});
+      test((await sync()).errors.length===1 && await (await note.getFile()).text()==="Manual edit","manual conflict");
+      const vault2=await fs.getDirectoryHandle("vault2",{create:true});
+      window.showDirectoryPicker=async()=>vault2;
+      await Obsidian.pickVaultFolder();
+      await db.deleteAsset("f");
+      const partial=await sync();
+      test(partial.errors.length===1 && partial.written===0,"missing asset");
+      await db.storeAsset(data.assets[0],c.id);
+      test((await sync()).written===1,"switch vault");
+      await db.mergeArchive({conversations:Array.from({length:100},(_,i)=>({...c,images:[],messages:[{text:"test",role:"user"}],id:"d"+i,title:"Other "+i,capturedAt:i+1}))});
+      await db.kvSet("wordModel",new File(["saved 1 0\nhello 1 0\ntest 0 1\n"],"test.vec"));
+    });
+    console.log("Database, backup, restore and vault checks passed");
+    await page("popup");
+    assert.equal(await p.evaluate(async()=>(await AnamneDB.kvGet("wordModel"))?.name),"test.vec");
+    await p.fill("#q","saved phrase");
+    await p.waitForSelector('[data-id="test"]');
+    await p.selectOption("#pause","15");
+    await until(async()=> (await chrome.storage.local.get("pause")).pause>Date.now());
+    await p.selectOption("#pause","0");
+    await page("archive");
+    await p.waitForSelector(".card");
+    assert.ok(await p.locator(".card").count()<50);
+    await p.evaluate(()=>document.querySelector("#list").scrollTop=11000);
+    await p.waitForSelector('[data-id="d0"]');
+    await p.fill("#search",'from:me "saved phrase"');
+    await p.waitForSelector("#messages mark");
+    await p.getByText("☆ Save",{exact:true}).click();
+    await p.waitForSelector('.actions button[aria-pressed="true"]');
+    await p.click("#savedOnly");
+    await p.click("summary");
+    await p.check("#semantic");
+    await p.fill("#search","hello");
+    await until(()=>!document.querySelector("#searchStatus").textContent);
+    assert.equal(await p.locator(".card").count(),1);
+    await page("settings");
+    await p.waitForSelector("#sites input");
+    await p.uncheck("#images");
+    await until(async()=> (await chrome.storage.local.get("settings")).settings?.images===false);
+    await p.evaluate(async()=>{
+      await AnamneDB.kvSet("backup_dir",await (await navigator.storage.getDirectory()).getDirectoryHandle("daily",{create:true}));
+      await chrome.storage.local.set({settings:{auto:true},pause:0});
+    });
+    const worker=ctx.serviceWorkers()[0];
+    await worker.evaluate(async()=>{
+      const payload={platform:"claude",kind:"json",body:JSON.stringify({uuid:"sample",name:"Sample",chat_messages:[{sender:"human",text:"test"}]})};
+      await handleCapture(payload,{});
+      if(!await AnamneDB.getConversation("sample")) throw Error("Capture failed");
+      await chrome.storage.local.set({pause:Date.now()+60000});
+      await handleCapture({...payload,body:payload.body.replace("sample","ignored")},{});
+      if(await AnamneDB.getConversation("ignored")) throw Error("Pause failed");
+      await daily();
+      const {lastBackup,lastSync}=await chrome.storage.local.get(["lastBackup","lastSync"]);
+      if(!lastBackup?.startsWith("Saved") || !lastSync?.startsWith("Checked")) throw Error(lastBackup+" "+lastSync);
+    });
+    console.log("Capture, pause and daily checks passed");
+    assert.deepEqual(errors,[]);
+    console.log("Popup, controls, virtual list, search and bookmarks passed");
+  } finally {await ctx.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

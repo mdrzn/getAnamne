@@ -52,20 +52,19 @@ function rowHtml(c, query) {
 }
 
 // Title matches first, then conversations whose messages contain the query.
-function searchConvs(list, query) {
-  const q = query.toLowerCase();
-  const inTitle = [], inBody = [];
-  for (const c of list) {
-    if ((c.title || "").toLowerCase().includes(q)) inTitle.push(c);
-    else if ((c.messages || []).some((m) => (m.text || "").toLowerCase().includes(q))) inBody.push(c);
-  }
-  return inTitle.concat(inBody);
-}
-
+const pause=document.getElementById("pause");
+chrome.storage.local.get("pause").then(r=>{pause.value=r.pause>Date.now()?"paused":"0";});
+pause.onchange=async ()=>{
+  const tomorrow=new Date(); tomorrow.setHours(24,0,0,0);
+  const until=pause.value==="day"?+tomorrow:Date.now()+Number(pause.value)*60000;
+  await chrome.storage.local.set({pause:until});
+  pause.value=until>Date.now()?"paused":"0";
+};
+let searchWorker,seq=0;
 let convs = [];
 
 async function render() {
-  convs = (await AnamneDB.getAllConversations() || []).sort((a, b) => (b.capturedAt || 0) - (a.capturedAt || 0));
+  convs = (await AnamneDB.summaries() || []).sort((a, b) => (b.capturedAt || 0) - (a.capturedAt || 0));
   const handle = Obsidian.supported() ? await Obsidian.getVaultHandle() : null;
   const idx = handle ? await Obsidian.getSyncIndex() : null;
   const pending = handle ? convs.filter((c) => !Obsidian.isSynced(idx, c)).length : 0;
@@ -88,16 +87,26 @@ async function render() {
     <div class="list" id="list"></div>`;
 
   const q = document.getElementById("q");
-  const showList = () => {
+  const showList = (hits) => {
     const query = q.value.trim();
-    const items = query ? searchConvs(convs, query).slice(0, MAX_HITS) : convs.slice(0, RECENT);
+    if (query && !hits) {
+      searchWorker ||= new Worker("search-worker.js");
+      searchWorker.onmessage=({data})=>{
+        if (data.seq!==seq || !q.isConnected) return;
+        if (data.error) return setStatus(data.error,"bad");
+        showList(new Set(data.hits));
+      };
+      searchWorker.postMessage({query,seq:++seq});
+      return;
+    }
+    const items=query ? convs.filter(c=>hits.has(c.id)).slice(0,MAX_HITS) : convs.slice(0,RECENT);
     document.getElementById("listLabel").textContent = query ? (items.length ? "Matches" : "") : "Recent";
     document.getElementById("list").innerHTML = items.length
       ? items.map((c) => rowHtml(c, query)).join("")
       : `<div class="none">Nothing matches “${esc(query)}”. Press Enter to search the archive.</div>`;
     document.querySelectorAll(".row").forEach((r) => (r.onclick = () => openArchive({ id: r.dataset.id })));
   };
-  q.addEventListener("input", showList);
+  q.addEventListener("input", ()=>showList());
   q.addEventListener("keydown", (e) => {
     const rows = [...document.querySelectorAll(".row")];
     const cur = rows.findIndex((r) => r.classList.contains("kb"));
@@ -120,6 +129,7 @@ async function render() {
     setStatus("Syncing…");
     try {
       const r = await Obsidian.syncAllNew(convs);
+      if (r.errors.length) sync.disabled=false;
       if (r.errors.length) setStatus(`Synced ${r.written} of ${r.total}. ${r.errors.length} failed: ${r.errors[0].message}`, "bad");
       else { await render(); setStatus(`Synced ${r.written} conversation${r.written === 1 ? "" : "s"} to ${handle.name}.`, "ok"); }
     } catch (e) {
@@ -259,7 +269,7 @@ function renderReport(list) {
   btn.addEventListener("click", () => {
     const next = isDark() ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
-    try { localStorage.setItem("anamne-theme", next); } catch (e) {}
+    try { localStorage.setItem("anamne-theme", next); chrome.storage.local.set({theme:next}); } catch (e) {}
     paint();
   });
   paint();

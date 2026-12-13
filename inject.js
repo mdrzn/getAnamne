@@ -7,6 +7,11 @@
 // worker logs [Anamne] warnings when a recognized response can't be parsed.
 (function () {
   "use strict";
+  let policy={};
+  window.addEventListener("message",e=>{
+    if (e.source===window && e.data?.source==="ANAMNE_POLICY") policy=e.data;
+  });
+  const paused=()=>policy.disabled || policy.until>Date.now() || policy.temporary!==false && location.search.includes("temporary-chat=true");
   const TAG = "CAM_CAPTURE";
   const send = (payload) => {
     try { window.postMessage({ source: TAG, payload }, "*"); } catch (_) {}
@@ -51,6 +56,7 @@
     gemini.timer = setTimeout(() => { if (!refetchGemini()) gemini.timer = setTimeout(refetchGemini, 6000); }, 2500);
   }
   function refetchGemini() {
+    if (paused()) return;
     const P = window.AnamnePlatforms;
     const W = window.WIZ_global_data || {};
     const id = P && P.geminiChatId(location.pathname);
@@ -105,6 +111,7 @@
     live.timers.push(setTimeout(refetchLive, 3000));
   }
   function refetchLive() {
+    if (paused()) return;
     const P = window.AnamnePlatforms;
     const url = P && P.liveConversationUrl(livePlatform, location.pathname, live.last);
     if (!url) return;
@@ -113,6 +120,7 @@
   const isLiveReply = (url) => !!(livePlatform && window.AnamnePlatforms && window.AnamnePlatforms.liveReplyDone(livePlatform, url));
 
   async function handle(url, response) {
+    if (paused()) return;
     const ctype = (response.headers && response.headers.get("content-type")) || "";
     if (isGemini && url.includes("/StreamGenerate")) response.text().then(geminiReplyDone, () => {});
     if (isLiveReply(url)) { const t0 = Date.now(), end = () => liveReplyDone(Date.now() - t0); response.clone().text().then(end, end); }
@@ -180,6 +188,7 @@
       noteLiveRequest(this.__cam_url, this.__cam_h);
       this.__cam_t = Date.now();
       this.addEventListener("load", function () {
+        if (paused()) return;
         try {
           const url = this.__cam_url;
           if (isGemini && typeof url === "string" && url.includes("/StreamGenerate")) geminiReplyDone();
