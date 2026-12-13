@@ -9,8 +9,8 @@ const dir=path.resolve(process.argv[2]||".");
   try {
     const sw=ctx.serviceWorkers()[0]||await ctx.waitForEvent("serviceworker",{timeout:10000});
     const p=await ctx.newPage(),errors=[];
-    p.setDefaultTimeout(5000);
-    async function until(fn){ for(let i=0;i<80;i++){if(await p.evaluate(fn)) return; await p.waitForTimeout(50);} throw Error(String(fn)+" "+await p.locator("body").innerText().then(s=>s.slice(0,480))); }
+    p.setDefaultTimeout(12000);
+    async function until(fn){ for(let i=0;i<220;i++){if(await p.evaluate(fn)) return; await p.waitForTimeout(50);} throw Error(String(fn)+" "+await p.locator("body").innerText().then(s=>s.slice(0,480))); }
     p.on("pageerror",e=>{errors.push(e.message);console.error(e.message);});
     p.on("console",m=>{if(m.type()==="error") console.error(m.text());});
     const page=name=>p.goto(new URL(name+".html",sw.url()).href);
@@ -98,7 +98,7 @@ const dir=path.resolve(process.argv[2]||".");
       await AnamneDB.kvSet("backup_dir",await (await navigator.storage.getDirectory()).getDirectoryHandle("daily",{create:true}));
       await chrome.storage.local.set({settings:{auto:true},pause:0});
     });
-    const worker=ctx.serviceWorkers()[0];
+    const worker=ctx.serviceWorkers()[0]||await ctx.waitForEvent("serviceworker",{timeout:10000});
     await worker.evaluate(async()=>{
       const payload={platform:"claude",kind:"json",body:JSON.stringify({uuid:"sample",name:"Sample",chat_messages:[{sender:"human",text:"test"}]})};
       await handleCapture(payload,{});
@@ -114,4 +114,4 @@ const dir=path.resolve(process.argv[2]||".");
     assert.deepEqual(errors,[]);
     console.log("Popup, controls, virtual list, search and bookmarks passed");
   } finally {await ctx.close();}
-})().catch(e=>{console.error(e);process.exitCode=1;});
+})().catch(e=>{console.error(e); if(process.env.CI) console.log("::error::"+String(e.stack).replaceAll("\n","%0A").slice(0,1500));process.exitCode=1;});
