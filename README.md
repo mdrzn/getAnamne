@@ -11,7 +11,7 @@ ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek in one place, synced to O
 
 ## Features
 
-- **Automatic capture:** open or refresh a conversation on a supported site and it's saved. No buttons, no copy and paste.
+- **Automatic capture:** a conversation is saved when you open it on a supported site, and again a few seconds after each reply, so a new chat is in the archive before you leave the tab. No buttons, no copy and paste.
 - **One archive for every assistant:** filter by platform, file conversations into nested folders, add tags, select several and act on them at once.
 - **Full-text search** across titles and every message, with matches highlighted, in the archive or straight from the popup.
 - **ChatGPT steps:** the searches ChatGPT runs and the prompts it sends to the image generator are kept as short italic lines between the messages.
@@ -94,7 +94,7 @@ Built and tested on Chrome. Other Chromium browsers should work but are untested
 
 Anamne reads the JSON the chat sites already download, not the rendered page, so a redesign of a site's layout doesn't break it.
 
-1. `inject.js` runs in the page's own context and wraps `fetch` and `XMLHttpRequest`. It copies the response bodies of conversation endpoints and never changes the originals. Gemini doesn't resend a conversation after a reply, so `inject.js` asks for it again once the reply ends.
+1. `inject.js` runs in the page's own context and wraps `fetch` and `XMLHttpRequest`. It copies the response bodies of conversation endpoints and never changes the originals. Most sites send a whole conversation only when you open it, so when a reply finishes streaming `inject.js` asks for the conversation once more, the way the page does on load, with the page's own login headers. ChatGPT and Gemini answer with the last 10 turns, which are merged into the saved conversation by message id; the other sites send the whole conversation. The rules for each site are in `platforms.js`.
 2. `platforms.js` decides which endpoints are conversations, one entry per site.
 3. `bridge.js` forwards those payloads to the service worker. Claude now loads conversations in a binary format, so on claude.ai `bridge.js` requests the same conversation as JSON (`claude-rest.js` builds the URL), when you open it and after each reply.
 4. `background.js` turns them into one common shape with `parsers.js` and stores them in IndexedDB through `db.js`.
@@ -113,14 +113,15 @@ The extension makes these network requests:
 | ChatGPT images | `chatgpt.com`, with your existing session | when a captured ChatGPT conversation has images |
 | Gemini images | `lh3.googleusercontent.com` | when a captured Gemini conversation has images |
 | Claude conversations | `claude.ai`, with your existing session | when you open a Claude conversation, and shortly after each reply |
-| Gemini conversations | `gemini.google.com`, with your existing session | shortly after each Gemini reply |
+| Gemini, ChatGPT, DeepSeek and Grok conversations | the same site, with your existing session | shortly after each reply |
+| Perplexity threads | `perplexity.ai`, with your existing session | shortly after each reply in a thread the page has loaded |
 | Problem report | `getanamne.com/report.php`, forwarded to the developer on Telegram | only when you fill in **Report a problem** and click Send |
 
-Everything else it reads is traffic the chat site's own page already made. The Claude and Gemini requests ask the site for the same conversation data its own page requests, and nothing leaves your browser.
+Everything else it reads is traffic the chat site's own page already made. These requests ask the site for the same conversation data its own page requests when you open a chat, using the login the page already has. Nothing leaves your browser.
 
 ## Limitations
 
-- A conversation is saved when you open or refresh it. On Claude and Gemini new replies are saved a few seconds after they finish; on ChatGPT, Perplexity, Grok and DeepSeek they're added the next time the conversation loads.
+- On Perplexity the address bar has no thread id, so a thread you start in the tab is saved when you open it again; replies in a thread you opened are saved as they finish.
 - The archive lives in one browser profile. Clearing site data for the extension or uninstalling it deletes the archive, so sync to Obsidian or use **Export all** if you want a copy.
 - Each site's API is undocumented and changes without notice. When one changes, capture for that site stops until the parser is updated.
 

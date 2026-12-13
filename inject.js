@@ -3,8 +3,8 @@
 // payloads out to the ISOLATED-world bridge via window.postMessage.
 //
 // This is the durability moat: we read the structured API responses, not the DOM,
-// so host UI changes don't break us. Endpoint *shapes* can still change — the popup's
-// debug panel logs every request URL so we can spot drift and adapt.
+// so host UI changes don't break us. Endpoint *shapes* can still change; the service
+// worker logs [Anamne] warnings when a recognized response can't be parsed.
 (function () {
   "use strict";
   const TAG = "CAM_CAPTURE";
@@ -68,9 +68,54 @@
     return true;
   }
 
+  // ChatGPT, DeepSeek, Grok and Perplexity: once a reply has streamed, ask for the
+  // conversation the way the page does on load (rules in platforms.js; on ChatGPT
+  // that is the last turns only, merged into the saved chat). The
+  // response goes through the fetch wrapper below, so it is captured like any other.
+  const host = location.hostname.replace(/^www\./, "");
+  const livePlatform = { "chatgpt.com": "chatgpt", "chat.openai.com": "chatgpt", "chat.deepseek.com": "deepseek", "grok.com": "grok", "perplexity.ai": "perplexity", "claude.ai": "claude" }[host] || null;
+  const live = { headers: {}, last: null, timers: [] };
+  function headersOf(init, req) {
+    const out = {};
+    try {
+      const h = (init && init.headers) || (req && req.headers);
+      if (!h) return out;
+      if (typeof h.forEach === "function" && !Array.isArray(h)) h.forEach((v, k) => { out[k] = v; });
+      else for (const [k, v] of Array.isArray(h) ? h : Object.entries(h)) out[k] = String(v);
+    } catch (_) {}
+    return out;
+  }
+  function noteLiveRequest(url, headers) {
+    const P = window.AnamnePlatforms;
+    if (!livePlatform || !P || typeof url !== "string") return;
+    try {
+      const u = new URL(url, location.href);
+      if (u.origin !== location.origin) return;
+      if (P.liveHeaderSource(livePlatform, u.pathname)) Object.assign(live.headers, P.keepHeaders(headers));
+      const meta = P.classify(u.href);
+      if (meta && meta.platform === livePlatform && meta.kind === "conversation-json")
+        live.last = { url: u.pathname + u.search, path: location.pathname };
+    } catch (_) {}
+  }
+  // `ms` is how long the reply request stayed open. bridge.js uses it for Claude.
+  function liveReplyDone(ms) {
+    send({ type: "reply-done", ms: typeof ms === "number" ? ms : 0 });
+    while (live.timers.length) clearTimeout(live.timers.pop());
+    // One request, once the site has stored the reply and a new chat has its address.
+    live.timers.push(setTimeout(refetchLive, 3000));
+  }
+  function refetchLive() {
+    const P = window.AnamnePlatforms;
+    const url = P && P.liveConversationUrl(livePlatform, location.pathname, live.last);
+    if (!url) return;
+    window.fetch(url, { credentials: "include", headers: live.headers }).catch(() => {});
+  }
+  const isLiveReply = (url) => !!(livePlatform && window.AnamnePlatforms && window.AnamnePlatforms.liveReplyDone(livePlatform, url));
+
   async function handle(url, response) {
     const ctype = (response.headers && response.headers.get("content-type")) || "";
     if (isGemini && url.includes("/StreamGenerate")) response.text().then(geminiReplyDone, () => {});
+    if (isLiveReply(url)) { const t0 = Date.now(), end = () => liveReplyDone(Date.now() - t0); response.clone().text().then(end, end); }
     const meta = classify(url);
     // Always log what we saw, matched or not — this drives the debug panel.
     send({ type: "seen", url, ctype, matched: !!meta, kind: meta && meta.kind, platform: meta && meta.platform });
@@ -107,6 +152,7 @@
         try {
           const url = args[0] instanceof Request ? args[0].url : String(args[0]);
           noteGeminiRequest(url, args[1] && args[1].body);
+          noteLiveRequest(url, headersOf(args[1], args[0] instanceof Request ? args[0] : null));
           handle(url, res.clone());
         } catch (_) {}
       }).catch(() => {});
@@ -119,16 +165,25 @@
   if (OrigXHR) {
     const open = OrigXHR.prototype.open;
     const sendM = OrigXHR.prototype.send;
+    const setHeader = OrigXHR.prototype.setRequestHeader;
     OrigXHR.prototype.open = function (method, url) {
       this.__cam_url = url;
+      this.__cam_h = {};
       return open.apply(this, arguments);
+    };
+    OrigXHR.prototype.setRequestHeader = function (k, v) {
+      if (this.__cam_h) this.__cam_h[k] = String(v);
+      return setHeader.apply(this, arguments);
     };
     OrigXHR.prototype.send = function (body) {
       noteGeminiRequest(this.__cam_url, body);
+      noteLiveRequest(this.__cam_url, this.__cam_h);
+      this.__cam_t = Date.now();
       this.addEventListener("load", function () {
         try {
           const url = this.__cam_url;
           if (isGemini && typeof url === "string" && url.includes("/StreamGenerate")) geminiReplyDone();
+          if (typeof url === "string" && isLiveReply(new URL(url, location.href).href)) liveReplyDone(Date.now() - (this.__cam_t || Date.now()));
           const meta = classify(url);
           const ctype = this.getResponseHeader && this.getResponseHeader("content-type") || "";
           send({ type: "seen", url, ctype, matched: !!meta, kind: meta && meta.kind, platform: meta && meta.platform });

@@ -87,6 +87,70 @@
     };
   }
 
+  // Saving while the tab is open. Most sites send a whole conversation only when it
+  // is opened, so a chat started in the tab would be saved only on the next reload.
+  // When the request that streams a reply ends, inject.js asks for the conversation
+  // again, the way the page does on load. Per site: `done` is that reply request,
+  // `chatId` reads the open chat from the address bar, `url` builds the request when
+  // the page hasn't made one in this tab, `headers` picks the page requests whose
+  // login headers are reused. (Gemini has its own refetch, further up.)
+  const CHAT_UUID = "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})";
+  const LIVE = {
+    chatgpt: {
+      done: /\/backend-api\/(?:f\/)?conversation(?:\?|$)/,
+      chatId: new RegExp(`/c/${CHAT_UUID}`),
+      url: (id) => `/backend-api/conversations/${id}?num_turns=10&include_has_versions=true`,
+      headers: /\/backend-api\//,
+    },
+    deepseek: {
+      done: /\/api\/v0\/chat\/(?:completion|regenerate|edit_message|resume_stream)(?:\?|$)/,
+      chatId: new RegExp(`/s/${CHAT_UUID}`),
+      url: (id) => `/api/v0/chat/history_messages?chat_session_id=${id}`,
+      headers: /\/api\/v0\//,
+      plain: true, // the page's own URL carries cache_version/cache_reset_at, which go stale
+    },
+    grok: {
+      done: new RegExp(`/rest/app-chat/conversations/(?:new|${CHAT_UUID}/responses)(?:\\?|$)`),
+      chatId: new RegExp(`/c/${CHAT_UUID}`),
+      url: (id) => `/rest/app-chat/conversations/${id}/load-responses`,
+      headers: /\/rest\/app-chat\//,
+    },
+    perplexity: {
+      done: /\/rest\/sse\/perplexity_ask(?:\?|$)/,
+      headers: /\/rest\//,
+    },
+    // Only `done`: bridge.js makes Claude's request, because it needs the organization id.
+    claude: {
+      done: /ConversationService\/(?:PerformAction|SendMessage|Generate)\b|\/(?:retry_)?completion(?:\?|$)/,
+    },
+  };
+  function liveReplyDone(platform, url) {
+    const L = LIVE[platform];
+    return !!(L && L.done.test(String(url || "")));
+  }
+  // `last` is the page's own most recent conversation request in this tab, {url, path}.
+  function liveConversationUrl(platform, pathname, last) {
+    const L = LIVE[platform];
+    if (!L || !L.headers) return null;
+    if (last && last.path === pathname && !L.plain) return last.url;
+    const id = L.chatId && (String(pathname || "").match(L.chatId) || [])[1];
+    if (!id) return null;
+    const old = !L.plain && last && (last.url.match(new RegExp(CHAT_UUID, "g")) || []).pop();
+    if (old) return last.url.split(old).join(id);
+    return L.url(id);
+  }
+  // Request headers worth reusing: login and app headers, never body or one-off ones.
+  const SKIP_HEADER = /^(?:content-type|content-length|accept-encoding)$|pow|request-id|signature|nonce|traceparent|baggage|sentry/i;
+  function keepHeaders(h) {
+    const out = {};
+    for (const [k, v] of Object.entries(h || {})) if (!SKIP_HEADER.test(k) && typeof v === "string") out[k.toLowerCase()] = v;
+    return out;
+  }
+  function liveHeaderSource(platform, url) {
+    const L = LIVE[platform];
+    return !!(L && L.headers && L.headers.test(String(url || "")));
+  }
+
   // Match patterns for the manifest / content-script injection, per platform.
   const HOST_PATTERNS = {
     chatgpt: ["https://chatgpt.com/*", "https://chat.openai.com/*"],
@@ -97,7 +161,7 @@
     deepseek: ["https://chat.deepseek.com/*"],
   };
 
-  const api = { PLATFORMS, classify, HOST_PATTERNS, geminiChatId, geminiReadRequest };
+  const api = { PLATFORMS, classify, HOST_PATTERNS, geminiChatId, geminiReadRequest, liveReplyDone, liveConversationUrl, keepHeaders, liveHeaderSource };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.AnamnePlatforms = api;
 })(typeof self !== "undefined" ? self : this);

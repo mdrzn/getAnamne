@@ -1,7 +1,7 @@
 import { createRequire } from "module";
 import assert from "assert";
 const require = createRequire(import.meta.url);
-const { classify, PLATFORMS } = require("../platforms.js");
+const { classify, PLATFORMS, liveReplyDone, liveConversationUrl, keepHeaders } = require("../platforms.js");
 const { claudeChatId, claudeOrgFromCookie, claudeConversationUrl } = require("../claude-rest.js");
 
 let pass = 0;
@@ -97,6 +97,61 @@ ok("Claude active fetch: REST URL matches the capture rule", () => {
   const u = claudeConversationUrl("aaaaaaaa-2222-4333-8444-555555555555", "bbbbbbbb-2222-4333-8444-555555555555");
   assert.equal(u, "/api/organizations/aaaaaaaa-2222-4333-8444-555555555555/chat_conversations/bbbbbbbb-2222-4333-8444-555555555555?tree=True&rendering_mode=messages&render_all_tools=true");
   assert.deepEqual(classify(u), { platform: "claude", kind: "conversation-json" });
+});
+
+// Saving while the tab is open: after a reply streams, inject.js asks for the whole
+// conversation again. These decide when, and which URL.
+const B = "5f5f5f5f-6a6a-4b7b-8c8c-9d9d9d9d9d9d";
+ok("live: reply requests are recognized per site", () => {
+  assert.equal(liveReplyDone("chatgpt", "https://chatgpt.com/backend-api/f/conversation"), true);
+  assert.equal(liveReplyDone("chatgpt", "https://chatgpt.com/backend-api/conversation"), true);
+  assert.equal(liveReplyDone("chatgpt", `https://chatgpt.com/backend-api/conversation/${UUID}`), false);
+  assert.equal(liveReplyDone("deepseek", "https://chat.deepseek.com/api/v0/chat/completion"), true);
+  assert.equal(liveReplyDone("deepseek", "https://chat.deepseek.com/api/v0/chat/regenerate"), true);
+  assert.equal(liveReplyDone("deepseek", "https://chat.deepseek.com/api/v0/chat/history_messages?chat_session_id=x"), false);
+  assert.equal(liveReplyDone("grok", "https://grok.com/rest/app-chat/conversations/new"), true);
+  assert.equal(liveReplyDone("grok", `https://grok.com/rest/app-chat/conversations/${UUID}/responses`), true);
+  assert.equal(liveReplyDone("grok", `https://grok.com/rest/app-chat/conversations/${UUID}/load-responses`), false);
+  assert.equal(liveReplyDone("perplexity", "https://www.perplexity.ai/rest/sse/perplexity_ask"), true);
+  assert.equal(liveReplyDone("claude", "https://claude.ai/anything"), false);
+  assert.equal(liveReplyDone("claude", "https://claude.ai/anthropic.bard.api.v1alpha.ConversationService/SendMessage?via=rest"), true);
+  assert.equal(liveReplyDone("claude", `https://claude.ai/api/organizations/${UUID}/chat_conversations/${UUID}/completion`), true);
+  assert.equal(liveReplyDone("claude", `https://claude.ai/api/organizations/${UUID}/chat_conversations/${UUID}/retry_completion`), true);
+});
+
+ok("live: a new chat gets its URL from the address bar", () => {
+  const u = liveConversationUrl("deepseek", `/a/chat/s/${UUID}`, null);
+  assert.equal(u, `/api/v0/chat/history_messages?chat_session_id=${UUID}`);
+  assert.deepEqual(classify("https://chat.deepseek.com" + u), { platform: "deepseek", kind: "conversation-json" });
+  for (const [p, path] of [["chatgpt", `/c/${UUID}`], ["chatgpt", `/g/g-p-0123456789abcdef/c/${UUID}`], ["grok", `/c/${UUID}`]]) {
+    const v = liveConversationUrl(p, path, null);
+    assert.ok(v && v.includes(UUID), p);
+    assert.equal(classify("https://x" + v).platform, p);
+  }
+  assert.equal(liveConversationUrl("chatgpt", "/", null), null);
+  // ChatGPT: the paged request the page itself makes, so a reply costs the last turns only.
+  assert.equal(liveConversationUrl("chatgpt", `/c/${UUID}`, null), `/backend-api/conversations/${UUID}?num_turns=10&include_has_versions=true`);
+  // Claude's request is made by bridge.js, which knows the organization.
+  assert.equal(liveConversationUrl("claude", `/chat/${UUID}`, { url: "/x", path: `/chat/${UUID}` }), null);
+});
+
+ok("live: the page's own request shape is reused, with the open chat's id", () => {
+  const last = { url: `/backend-api/conversations/${UUID}?num_turns=10&include_has_versions=true`, path: `/c/${UUID}` };
+  assert.equal(liveConversationUrl("chatgpt", `/c/${B}`, last), `/backend-api/conversations/${B}?num_turns=10&include_has_versions=true`);
+  assert.equal(liveConversationUrl("chatgpt", `/c/${UUID}`, last), last.url);
+  // DeepSeek's own request carries cache parameters that go stale: always the plain URL.
+  const dl = { url: `/api/v0/chat/history_messages?chat_session_id=${UUID}&cache_version=4&cache_reset_at=1796145206`, path: `/a/chat/s/${UUID}` };
+  assert.equal(liveConversationUrl("deepseek", `/a/chat/s/${UUID}`, dl), `/api/v0/chat/history_messages?chat_session_id=${UUID}`);
+  assert.equal(liveConversationUrl("deepseek", `/a/chat/s/${B}`, dl), `/api/v0/chat/history_messages?chat_session_id=${B}`);
+  // Perplexity's address bar has a slug, so only a thread the page loaded on this page is refetched.
+  const pl = { url: `/rest/thread/${UUID}?with_schematized_response=true`, path: "/search/fridge-abc" };
+  assert.equal(liveConversationUrl("perplexity", "/search/fridge-abc", pl), pl.url);
+  assert.equal(liveConversationUrl("perplexity", "/search/other-xyz", pl), null);
+});
+
+ok("live: login headers are kept, one-off and body headers are not", () => {
+  assert.deepEqual(keepHeaders({ Authorization: "Bearer t", "Content-Type": "application/json", "x-app-version": "2", "x-ds-pow-response": "p", "X-Request-Id": "r", "content-length": "5" }),
+    { authorization: "Bearer t", "x-app-version": "2" });
 });
 
 console.log(`\n${pass} checks passed.`);

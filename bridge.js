@@ -15,13 +15,14 @@
     if (!d || d.source !== "CAM_CAPTURE" || !d.payload) return;
     // "seen" entries (every request the page made) only drive the Claude fetcher.
     if (d.payload.type === "seen") { if (claude) claude.onSeen(d.payload.url || ""); return; }
+    if (d.payload.type === "reply-done") { if (claude) claude.onReplyDone(d.payload.ms || 0); return; }
     forward(d.payload);
   });
 
   // Claude (Nov 2026) loads conversations over a protobuf RPC Anamne can't read,
-  // so we request the JSON endpoint ourselves: when a chat opens, after the user
-  // sends a message (a few times, while the reply streams), and when the tab is
-  // hidden. Same-origin with the live session, so no extra permission.
+  // so we request the JSON endpoint ourselves: when a chat opens, once after each
+  // reply, and when the tab is hidden. Same-origin with the live session, so no
+  // extra permission.
   const claude = location.hostname === "claude.ai" && self.AnamneClaudeRest ? claudeFetcher(self.AnamneClaudeRest) : null;
 
   function claudeFetcher(P) {
@@ -53,8 +54,14 @@
       onSeen(url) {
         const m = url.match(/\/api\/organizations\/([0-9a-f-]{36})\//i);
         if (m) org = m[1];
-        // Sending, retrying or editing a message: the reply lands over the next minute or so.
+        // Sending, retrying or editing a message. These timers are the fallback for
+        // when the end of the reply can't be seen; onReplyDone replaces them.
         if (/ConversationService\/(PerformAction|SendMessage|Generate)|\/(retry_)?completion\b/.test(url)) at(8000, 30000, 90000);
+      },
+      // The request that carried the reply has ended (inject.js). One fetch is enough,
+      // unless it ended at once: then the reply streams elsewhere and the timers stay.
+      onReplyDone(ms) {
+        if (ms >= 2000) at(2500);
       },
     };
   }
