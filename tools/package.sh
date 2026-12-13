@@ -39,4 +39,4 @@ with ZipFile(sys.argv[1],"w",ZIP_STORED) as archive:
         archive.writestr(info,Path(name).read_bytes())
 PYZIP
 echo "Built $OUT"
-unzip -l "$OUT" | tail -n +2
+python3 -m zipfile -t "$OUT"

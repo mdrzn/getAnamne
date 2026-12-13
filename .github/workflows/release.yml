@@ -10,18 +10,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    container: mcr.microsoft.com/playwright:v1.57.0-noble
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - run: node --test test/*.test.mjs
       - run: bash tools/package.sh
       - run: npm install --no-save --ignore-scripts playwright@1.57.0
-      - run: npx playwright install --no-shell chromium
       - name: Test unpacked ZIP in Chromium
         run: |
-          unzip -q dist/*.zip -d "$RUNNER_TEMP/extension"
+          python3 -m zipfile -e dist/*.zip "$RUNNER_TEMP/extension"
           node integration/browser.cjs "$RUNNER_TEMP/extension"
       - uses: actions/upload-artifact@v6
         with:
