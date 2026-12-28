@@ -1,7 +1,5 @@
 <p align="center"><img src="icons/icon512.png" width="72" alt="Anamne logo"></p>
-<h1 align="center">Anamne</h1>
-
-<p align="center"><a href="https://github.com/mdrzn/getAnamne/releases"><img height="20" src="https://img.shields.io/github/downloads/mdrzn/getAnamne/total?color=2ea44f" alt="Release downloads"></a></p>
+<h1 align="center">Anamne <a href="https://github.com/mdrzn/getAnamne/releases"><img align="right" height="20" src="https://img.shields.io/github/downloads/mdrzn/getAnamne/total?color=2ea44f" alt="Release downloads"></a></h1>
 
 <p align="center">Search your AI chats in one place. Anamne saves conversations in Chrome as you open them.<br>
 Works with ChatGPT, Claude, Gemini, Perplexity, Grok and DeepSeek.</p>
